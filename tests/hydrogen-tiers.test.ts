@@ -99,7 +99,7 @@ describe("Versioned tier contracts", () => {
 
   test("v1 schema accepts exactly the twenty-one versioned tiers in canonical order", async () => {
     const { default: plugin } = await import("../src/index.ts");
-    const hooks = await plugin(fakeContext());
+    const hooks = await plugin.server(fakeContext());
     const schema = hooks.tool?.agy?.args.tier;
     expect(schema).toBeDefined();
     const unwrapped = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
@@ -119,7 +119,7 @@ describe("Versioned tier contracts", () => {
 
   test("v1 and v2 tier mirrors share the ordered enum and helium/removed descriptions", async () => {
     const { default: plugin } = await import("../src/index.ts");
-    const hooks = await plugin(fakeContext());
+    const hooks = await plugin.server(fakeContext());
     const schema = hooks.tool?.agy?.args.tier;
     expect(schema).toBeDefined();
     const unwrapped = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
@@ -143,7 +143,7 @@ describe("Versioned tier contracts", () => {
   test("carbon-4-med is accepted by v1 schema, v2 schema, and the runner (pre-spawn)", async () => {
     // Schema-layer RED contract: v1 safeParse and v2 JSON-schema enum membership.
     const { default: plugin } = await import("../src/index.ts");
-    const hooks = await plugin(fakeContext());
+    const hooks = await plugin.server(fakeContext());
     const schema = hooks.tool?.agy?.args.tier;
     expect(schema).toBeDefined();
     if (!schema) throw new Error("v1 tier schema missing");

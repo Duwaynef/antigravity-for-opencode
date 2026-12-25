@@ -1704,7 +1704,7 @@ describe("disableSlashCommands (A8)", () => {
   }
 
   test("v1 and v2 schemas accept the optional boolean disableSlashCommands", async () => {
-    const hooks: any = await (AgyPlugin as any)({});
+    const hooks: any = await (AgyPlugin as any).server({});
     const v1Schema = hooks.tool?.agy?.args?.disableSlashCommands;
     expect(v1Schema).toBeDefined();
     expect(v1Schema.safeParse(true).success).toBe(true);
@@ -1719,7 +1719,7 @@ describe("disableSlashCommands (A8)", () => {
   });
 
   test("v1 execute rejects non-boolean disableSlashCommands with INVALID_ARGUMENT before tier check", async () => {
-    const hooks: any = await (AgyPlugin as any)({});
+    const hooks: any = await (AgyPlugin as any).server({});
     const res = await hooks.tool.agy.execute(
       { prompt: "x", tier: "non-existent-tier", disableSlashCommands: "yes" },
       { signal: new AbortController().signal }

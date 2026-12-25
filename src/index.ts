@@ -4,7 +4,7 @@ import { runAgy, AgyError, isValidConversationId, redactError, scrubSecrets } fr
 import { buildAgyToolResult, createAgyCommand, isCommandDef, upsertRegistryEntry } from "./agy-command";
 import { setupV2Plugin } from "./agy-v2";
 
-export interface UniversalAgyPlugin extends Plugin {
+export interface UniversalAgyPlugin {
   id: string;
   server: Plugin;
   setup: (ctx: any) => Promise<void> | void;
@@ -201,10 +201,14 @@ const v1Server: Plugin = async (ctx) => {
   };
 };
 
-const AgyPlugin = v1Server as UniversalAgyPlugin;
-AgyPlugin.id = "opencode-agy";
-AgyPlugin.server = v1Server;
-AgyPlugin.setup = setupV2Plugin;
+// V2 (opencode 2.x) requires `export default` to be a plain OBJECT with an id
+// and a setup/effect function (a function default fails with "Expected object
+// at [default]"). V1 loaders accept an object with `id` + `server` too.
+const AgyPlugin: UniversalAgyPlugin = {
+  id: "opencode-agy",
+  server: v1Server,
+  setup: setupV2Plugin,
+};
 
 // The entry module's runtime export surface MUST stay exactly { default }:
 // opencode 1.19.4's legacy plugin loader walks every runtime export and
