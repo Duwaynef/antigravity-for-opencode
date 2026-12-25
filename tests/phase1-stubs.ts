@@ -23,6 +23,7 @@ export function phase1PermissiveStubs(): Phase1Deps {
     }),
     appendUsageLog: async () => {},
     readUsagePct: async () => ({ weekly: "?", fiveHour: "?" }),
+    resolveGitToplevel: (dir: string) => dir,
     buildWorkspaceCopy: async (sourceRepo: string) => ({
       taskId: "test-task",
       taskDir: sourceRepo,

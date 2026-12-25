@@ -3,7 +3,7 @@ import { mkdtemp, chmod, rm } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "os";
 import path from "node:path";
-import { resolveWorkspace, buildWorkspaceCopy, runPostTurn, WORKSPACE_CMD_TIMEOUT_MS, type AgyWorkspace, type WorkspaceCopyInfo } from "./agy-workspace";
+import { resolveWorkspace, buildWorkspaceCopy, resolveGitToplevel, runPostTurn, WORKSPACE_CMD_TIMEOUT_MS, type AgyWorkspace, type WorkspaceCopyInfo } from "./agy-workspace";
 import { resolveMode, wrapPromptWithMode, capAnswer, MAX_ANSWER_CHARS, type AgyMode } from "./agy-mode";
 import { checkBudgetGate, GATE_TIMEOUT_MS } from "./agy-gate";
 import { appendUsageLog, parseAgyJsonOutput, readUsagePct, UNKNOWN_USAGE_PCT, USAGE_PROBE_TIMEOUT_MS, type UsagePct } from "./agy-usage";
@@ -878,6 +878,7 @@ export interface Phase1Deps {
   appendUsageLog?: typeof appendUsageLog;
   readUsagePct?: typeof readUsagePct;
   buildWorkspaceCopy?: typeof buildWorkspaceCopy;
+  resolveGitToplevel?: typeof resolveGitToplevel;
   runPostTurn?: typeof runPostTurn;
 }
 
@@ -966,10 +967,22 @@ export async function runAgy(
   let effectiveCwd = prepared.cwd;
   if (prepared.workspace === "copy") {
     const buildCopy = phase1Deps.buildWorkspaceCopy ?? buildWorkspaceCopy;
-    const relTarget =
-      opts.dir !== undefined ? path.relative(prepared.policy.workspaceRoot, prepared.cwd) : "";
+    // The source repo is the git toplevel of the effective dir (dir if given,
+    // else the workspace root), not the workspace root itself, which may be a
+    // non-git parent. The copy target is the effective dir relative to it.
+    const toplevel = (phase1Deps.resolveGitToplevel ?? resolveGitToplevel)(prepared.cwd);
+    if (!toplevel) {
+      throw new AgyError(
+        `copy workspace needs a git repository: '${prepared.cwd}' is not inside a git work tree. Use workspace "project" or run inside a git repo.`,
+        "WORKSPACE_COPY_FAILED",
+        { dir: prepared.cwd }
+      );
+    }
+    let realCwd = prepared.cwd;
+    try { realCwd = realpathSync(prepared.cwd); } catch { /* keep as is */ }
+    const relTarget = path.relative(toplevel, realCwd);
     const target = relTarget && relTarget !== "." ? relTarget : undefined;
-    workspaceCopy = await buildCopy(prepared.policy.workspaceRoot, {
+    workspaceCopy = await buildCopy(toplevel, {
       spawnFn,
       mode: prepared.mode,
       ...(target ? { target } : {}),

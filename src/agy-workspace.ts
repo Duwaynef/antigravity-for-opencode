@@ -1,5 +1,6 @@
 import { spawn } from "bun";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
@@ -383,6 +384,47 @@ async function runPythonSnippet(
 }
 
 /**
+ * Git toplevel of `dir` via `git -C <dir> rev-parse --show-toplevel` (argv,
+ * no shell). Returns the realpath'd toplevel, or undefined when `dir` is not
+ * inside a git work tree (or git is unavailable).
+ */
+export function resolveGitToplevel(dir: string): string | undefined {
+  try {
+    const r = spawnSync("git", ["-C", dir, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (r.status !== 0) return undefined;
+    const top = String(r.stdout ?? "").trim();
+    if (!top || !path.isAbsolute(top)) return undefined;
+    return realpathSync(top);
+  } catch {
+    return undefined;
+  }
+}
+
+function listDirNames(dir: string): Set<string> {
+  try {
+    return new Set(readdirSync(dir));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Remove only EMPTY dirs that appeared under tmpRoot during a failed build. */
+function removeNewEmptyDirs(tmpRoot: string, before: Set<string>): void {
+  for (const name of listDirNames(tmpRoot)) {
+    if (before.has(name)) continue;
+    try {
+      rmdirSync(path.join(tmpRoot, name)); // fails unless empty
+    } catch {
+      /* not empty / not a dir: leave it */
+    }
+  }
+}
+
+/**
  * Create an isolated working-tree copy via gemini-task-mcp's Python build_copy.
  */
 export async function buildWorkspaceCopy(
@@ -423,6 +465,7 @@ export async function buildWorkspaceCopy(
   }
 
   let outcome: { stdout: string; stderr: string; exitCode: number };
+  const dirsBefore = listDirNames(tmpRoot);
   try {
     // gemini-task-mcp generates its own task_id/task_dir under the redirected
     // WORK_ROOT (tmpRoot); the locally computed taskDir/taskId are only
@@ -432,6 +475,7 @@ export async function buildWorkspaceCopy(
       { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS, signal: opts.signal }
     );
   } catch (err) {
+    removeNewEmptyDirs(tmpRoot, dirsBefore);
     if (err instanceof AgyError) throw err;
     throw new AgyError(
       `Failed to invoke python3 build_copy: ${err instanceof Error ? err.message : String(err)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
@@ -440,6 +484,7 @@ export async function buildWorkspaceCopy(
   }
 
   if (outcome.exitCode !== 0) {
+    removeNewEmptyDirs(tmpRoot, dirsBefore);
     throw new AgyError(
       `build_copy exited with code ${outcome.exitCode}: ${outcome.stderr.trim().slice(0, 300)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
       "WORKSPACE_COPY_FAILED",

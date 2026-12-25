@@ -345,6 +345,7 @@ describe("runAgy Phase 1 integration (mocked subprocesses)", () => {
     try {
       process.env.GEMINI_TASK_STATE_DIR = stateDir;
       setPhase1DepsForTests({
+        resolveGitToplevel: (dir: string) => dir,
         buildWorkspaceCopy: async (sourceRepo: string) => ({
           taskId: "t1",
           taskDir: "/tmp/opencode-agy/t1",
