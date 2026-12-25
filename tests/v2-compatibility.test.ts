@@ -64,7 +64,11 @@ describe("Task 2: Subprocess Cancellation & V2 Adapter", () => {
       },
     };
 
-    const spawnFn: any = () => fakeProc;
+    const spawned: string[][] = [];
+    const spawnFn: any = (argv: string[]) => {
+      spawned.push([...argv]);
+      return fakeProc;
+    };
 
     const promise = runAgy(
       {
@@ -74,50 +78,43 @@ describe("Task 2: Subprocess Cancellation & V2 Adapter", () => {
       spawnFn
     );
 
-    // Abort immediately
+    // Abort only once the agy child has actually spawned (the abort handler is
+    // attached synchronously right after the spawn), so this keeps testing the
+    // original contract — an in-flight child gets killed. A pre-spawn abort now
+    // fails fast with ABORTED instead (covered by the next test).
+    for (let i = 0; i < 500 && spawned.length === 0; i += 1) {
+      await Bun.sleep(2);
+    }
+    expect(spawned.length).toBe(1);
     ac.abort();
     await promise;
 
     expect(killed).toBe(true);
   });
 
-  test("AgyOptions.signal: pre-aborted signal triggers process kill immediately", async () => {
+  test("AgyOptions.signal: pre-aborted signal fails fast with ABORTED (no spawn)", async () => {
     const { runAgy } = await import("../src/agy-runner");
 
-    let killed = false;
+    let spawned = 0;
+    const spawnFn: any = () => {
+      spawned += 1;
+      throw new Error("must not spawn after a pre-aborted signal");
+    };
+
     const ac = new AbortController();
     ac.abort();
 
-    const fakeProc = {
-      stdin: { end: () => {} },
-      stdout: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new TextEncoder().encode("pre-aborted"));
-          controller.close();
+    await expect(
+      runAgy(
+        {
+          prompt: "test pre-aborted",
+          signal: ac.signal,
         },
-      }),
-      stderr: new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.close();
-        },
-      }),
-      exited: Promise.resolve(0),
-      kill: () => {
-        killed = true;
-      },
-    };
+        spawnFn
+      )
+    ).rejects.toMatchObject({ code: "ABORTED" });
 
-    const spawnFn: any = () => fakeProc;
-
-    await runAgy(
-      {
-        prompt: "test pre-aborted",
-        signal: ac.signal,
-      },
-      spawnFn
-    );
-
-    expect(killed).toBe(true);
+    expect(spawned).toBe(0);
   });
 
   test("AGY_V2_TOOL_SCHEMA: valid JSON Schema with expected properties", async () => {

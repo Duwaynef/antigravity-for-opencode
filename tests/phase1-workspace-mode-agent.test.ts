@@ -243,26 +243,37 @@ describe("F5: mode rules & validation", () => {
     expect(() => resolveMode("invalid", "copy")).toThrow(AgyError);
   });
 
-  test("modeRules includes exact gemini-task-mcp wording and mode-specific constraints", () => {
-    const exactShared =
-      "Read only the files and line ranges named in the task, plus at most 3 other directly related files. Do not survey the repo. If you need more, stop and say what you need.";
-    const review = modeRules("review");
-    expect(review).toContain(exactShared);
-    expect(review).toContain("Do not modify any files");
-    expect(review).toContain("file:line");
-    expect(review).toContain("~40 lines");
-
-    const code = modeRules("code");
-    expect(code).toContain(exactShared);
-    expect(code).toContain("don't touch anything outside this directory");
-    expect(code).toContain("Do not run terminal commands");
-    expect(code).toContain("~40 lines");
+  test("modeRules is byte-identical to gemini-task-mcp mode_rules output", () => {
+    // Exact strings captured from the installed gemini-task-mcp
+    // (SourceFileLoader → mode_rules("review"|"code")); keep in sync.
+    const cap =
+      "Read only the files and line ranges named in the task, plus at " +
+      "most 3 other directly related files. Do not survey the repo. " +
+      "If you need more, stop and say what you need.";
+    const expectedReview =
+      "Answer the question about this repository copy. " + cap + " " +
+      "Do not " +
+      "modify any files; terminal commands are not needed. " +
+      "Answer in at most ~40 lines: findings only, cite file:line, " +
+      "no recap of the task or of steps taken.";
+    const expectedCode =
+      "Work inside this throwaway copy only: make the requested " +
+      "changes by editing files in this directory. " + cap + " " +
+      "Do not run " +
+      "terminal commands (they are not permitted in this run), " +
+      "do not access the network, do not touch anything outside " +
+      "this directory. Finish with a summary of the changes in " +
+      "at most ~40 lines (the patch is delivered separately): " +
+      "what changed and why, no recap of the task or of steps " +
+      "taken.";
+    expect(modeRules("review")).toBe(expectedReview);
+    expect(modeRules("code")).toBe(expectedCode);
   });
 
   test("wrapPromptWithMode leaves prompt untouched when mode is undefined", () => {
     expect(wrapPromptWithMode("do stuff", undefined)).toBe("do stuff");
     const wrapped = wrapPromptWithMode("fix bug", "code");
-    expect(wrapped).toContain("Rules (mode: code):");
+    expect(wrapped).toContain("Work inside this throwaway copy only");
     expect(wrapped).toContain("fix bug");
   });
 
@@ -356,7 +367,7 @@ describe("F4: agent resolution & argv building", () => {
       expect(args).toContain("--conversation");
       expect(args).not.toContain("--project");
       expect(args[args.length - 2]).toBe("-p");
-      expect(args[args.length - 1]).toContain("Rules (mode: code):");
+      expect(args[args.length - 1]).toContain("Work inside this throwaway copy only");
 
       const disabledArgs = buildAgyArgs({
         prompt: "plain",

@@ -180,7 +180,9 @@ describe("buildAgyArgs", () => {
   });
 
   test("adds --project when project provided", () => {
-    const args = buildAgyArgs({ prompt: "x", project: "my-proj" });
+    // workspace:"project" — copy mode intentionally drops --project (covered
+    // by the phase-1 buildAgyArgs tests).
+    const args = buildAgyArgs({ prompt: "x", project: "my-proj", workspace: "project" });
     expect(args).toContain("--project");
     expect(args).toContain("my-proj");
     // -p and prompt must still be last
@@ -1838,55 +1840,58 @@ describe("disableSlashCommands (A8)", () => {
     expect(args[args.length - 2]).toBe("-p");
   });
 
-  test("probe ignores a pre-aborted caller signal; main child is terminated", async () => {
-    const calls: string[][] = [];
-    let mainKilled = 0;
-    const spawnFn = ((argv: string[]) => {
-      calls.push([...argv]);
-      if (argv[0] === "agy" && argv[1] === "--version") {
-        return createFakeProc({ stdout: "1.5.21\n", exitCode: 0 });
-      }
-      return makeHangingProcWithKill(() => {
-        mainKilled += 1;
-      });
+  test("pre-aborted signal fails fast with ABORTED before any spawn", async () => {
+    let spawned = 0;
+    const spawnFn = (() => {
+      spawned += 1;
+      throw new Error("must not spawn after a pre-aborted signal");
     }) as unknown as SpawnFn;
     const ac = new AbortController();
     ac.abort();
     await expect(
       runAgy({ prompt: "x", disableSlashCommands: true, signal: ac.signal }, spawnFn)
-    ).rejects.toMatchObject({ code: "TIMEOUT" });
-    expect(calls.filter((argv) => argv[1] === "--version")).toHaveLength(1);
-    expect(calls.filter((argv) => argv[1] !== "--version")).toHaveLength(1);
-    expect(mainKilled).toBeGreaterThan(0);
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(spawned).toBe(0);
+  });
 
-    function makeHangingProcWithKill(onKill: () => void) {
-      const controllers: ReadableStreamDefaultController<Uint8Array>[] = [];
-      const stream = () =>
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controllers.push(controller);
-          },
-        });
-      let settle!: (code: number) => void;
-      const exited = new Promise<number>((resolve) => {
-        settle = resolve;
-      });
-      return {
-        stdin: { end: () => {} },
-        stdout: stream(),
-        stderr: stream(),
-        exited,
-        kill: () => {
-          onKill();
-          for (const c of controllers) {
-            try {
-              c.close();
-            } catch {}
-          }
-          settle(143);
-        },
-      } as any;
-    }
+  test("version probe ignores an abort firing mid-probe; no main child is spawned", async () => {
+    const calls: string[][] = [];
+    const ac = new AbortController();
+    const spawnFn = ((argv: string[]) => {
+      calls.push([...argv]);
+      if (argv[0] === "agy" && argv[1] === "--version") {
+        return {
+          stdin: { end: () => {} },
+          stdout: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("1.5.21\n"));
+              controller.close();
+            },
+          }),
+          stderr: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          // The abort fires while the probe is still waiting; the probe must
+          // not consult the caller's signal (it is bounded by its own timer).
+          // The run then fails fast with ABORTED instead of spawning agy.
+          exited: new Promise<number>((resolve) => {
+            setTimeout(() => {
+              ac.abort();
+              resolve(0);
+            }, 5);
+          }),
+          kill: () => {},
+        };
+      }
+      throw new Error("main child must not spawn after a mid-probe abort");
+    }) as unknown as SpawnFn;
+    await expect(
+      runAgy({ prompt: "x", disableSlashCommands: true, signal: ac.signal }, spawnFn)
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![1]).toBe("--version");
   });
 });
 

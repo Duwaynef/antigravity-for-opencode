@@ -35,26 +35,38 @@ export function resolveMode(
 
 /**
  * Static port of gemini-task-mcp's mode_rules exploration-cap instructions.
+ * Byte-identical to the installed gemini-task-mcp `mode_rules("review"|"code")`
+ * output (same concatenation structure; verified by direct string comparison).
  */
 export function modeRules(mode: AgyMode): string {
-  const shared =
-    "Read only the files and line ranges named in the task, plus at most 3 other directly related files. Do not survey the repo. If you need more, stop and say what you need.";
+  const cap =
+    "Read only the files and line ranges named in the task, plus at " +
+    "most 3 other directly related files. Do not survey the repo. " +
+    "If you need more, stop and say what you need.";
   if (mode === "code") {
-    return [
-      "Rules (mode: code):",
-      `- ${shared}`,
-      "- Make the requested change by editing files in this directory only; don't touch anything outside this directory.",
-      "- Do not run terminal commands; do not access the network.",
-      "- Finish with a short summary: what changed and why, at most ~40 lines.",
-    ].join("\n");
+    return (
+      "Work inside this throwaway copy only: make the requested " +
+      "changes by editing files in this directory. " +
+      cap +
+      " " +
+      "Do not run " +
+      "terminal commands (they are not permitted in this run), " +
+      "do not access the network, do not touch anything outside " +
+      "this directory. Finish with a summary of the changes in " +
+      "at most ~40 lines (the patch is delivered separately): " +
+      "what changed and why, no recap of the task or of steps " +
+      "taken."
+    );
   }
-  return [
-    "Rules (mode: review):",
-    `- ${shared}`,
-    "- Do not modify any files.",
-    "- Cite file:line references for every finding.",
-    "- Keep your response concise: at most ~40 lines.",
-  ].join("\n");
+  return (
+    "Answer the question about this repository copy. " +
+    cap +
+    " " +
+    "Do not " +
+    "modify any files; terminal commands are not needed. " +
+    "Answer in at most ~40 lines: findings only, cite file:line, " +
+    "no recap of the task or of steps taken."
+  );
 }
 
 /**

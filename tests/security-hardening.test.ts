@@ -260,7 +260,9 @@ describe("child environment and cwd", () => {
 
   test("cwd follows dir when one is granted", async () => {
     const { spawnFn, calls } = capturingSpawn({});
-    await runAgy({ prompt: "x", dir: path.join(root, "sub"), policy: policyFor(root) }, spawnFn);
+    // workspace:"project" — in copy mode agy runs in the isolated copy, not
+    // the granted dir itself (covered by the phase-1 workspace tests).
+    await runAgy({ prompt: "x", dir: path.join(root, "sub"), policy: policyFor(root), workspace: "project" }, spawnFn);
     expect(calls[0]!.opts.cwd).toBe(realpathSync(path.join(root, "sub")));
   });
 
@@ -643,7 +645,9 @@ describe("dir canonicalization (F-4)", () => {
     const granted = path.join(root, "link", "deep");
     const expected = realpathSync(path.join(root, "sub", "deep"));
     const { spawnFn, calls } = capturingSpawn({});
-    await runAgy({ prompt: "x", dir: granted, policy: policyFor(root) }, spawnFn);
+    // workspace:"project" — canonicalization of the granted dir is asserted
+    // here directly; copy mode runs agy in the copy of that subtree instead.
+    await runAgy({ prompt: "x", dir: granted, policy: policyFor(root), workspace: "project" }, spawnFn);
     expect(calls[0]!.opts.cwd).toBe(expected);
     const argv = calls[0]!.argv;
     expect(argv[argv.indexOf("--add-dir") + 1]).toBe(expected);
