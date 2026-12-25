@@ -1,6 +1,6 @@
 ---
 name: opencode-agy
-description: Driving the `agy` tool from the opencode-agy plugin, which runs the Antigravity CLI (Gemini / Claude / Carbon / Neon / Helium / Hydrogen) as a headless sub-agent. Use this whenever you hand scoped work to agy, pick an agy model tier, decide whether a task is worth delegating, resume a run that hit `AGY_ERROR [TIMEOUT]`, analyze a local PDF or image with agy, or explain an `AGY_ERROR [CODE]` result. Trigger it on "delegate to agy", "use gemini/antigravity", "/agy", or any plan to offload bulk or cross-model work, even when the plugin is never named.
+description: Use the `agy` tool (headless Antigravity sub-agent): load when delegating scoped or bulk work, picking a tier, resuming an AGY_ERROR [TIMEOUT] run, or agy PDF/image analysis. Triggers: "delegate to agy", "/agy", "use gemini/antigravity".
 ---
 
 # opencode-agy
@@ -42,6 +42,9 @@ agy starts from zero, so the prompt must stand alone:
 | `conversation` | Resume by ID: `ses_...`, a UUID, or a 6 to 64 char slug. |
 | `model` | Exact model override. Values starting with `-` are rejected. `tier` is still validated first. |
 | `disableSlashCommands` | Optional boolean, default off. Forwards `--disable-slash-commands` so agy does not expand slash/skill syntax. Requires agy >= 1.5.21; older or unverifiable versions return `SLASH_FLAG_UNSUPPORTED`. |
+| `workspace` | `copy` (default; `AGY_DEFAULT_WORKSPACE=project` flips it) runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; `project` runs directly in the project directory. |
+| `mode` | `review` (forbids edits, cites `file:line`) or `code` (adds `--mode accept-edits`, returns patch paths). Exploration-cap rules apply; requires `workspace: copy`. |
+| `agent` | Slim agent name (`--agent`, `[A-Za-z0-9._-]+`). Default `gemini-task-worker` when workspace is copy or mode is review/code; `none` or empty disables. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
 
 Output caps: stdout is cut at 100,000 bytes, and stderr is shown at 2,000 chars (the plugin captures 64 KB of stderr internally, for classification only). Truncated stdout is cut at the cap and carries a `[truncated ...]` marker, so look for the marker. A suspiciously short result is something else (a denied tool, `EMPTY_OUTPUT`, an early exit), not truncation.
 

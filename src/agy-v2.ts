@@ -11,7 +11,7 @@ export const AGY_V2_TOOL_SCHEMA = {
   properties: {
     prompt: {
       type: "string",
-      description: "The task to send to agy/Gemini. Be specific and scoped.",
+      description: "Self-contained task for agy; specific and scoped.",
     },
     tier: {
       type: "string",
@@ -38,48 +38,35 @@ export const AGY_V2_TOOL_SCHEMA = {
         "hydrogen-4-lo",
         "hydrogen-4-xhigh",
       ],
-      description:
-        "Default hydrogen-4-med (Gemini Hydrogen Medium, works on every plan; blocked by the budget gate with BUDGET_GATE_REFUSED unless AGY_GATE_UNKNOWN_ALLOW includes hydrogen-4-med). helium-* works on every plan like hydrogen. claude-*-5-5 needs paid non-trial Pro/Ultra/Enterprise. neon-4/carbon-4 need paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. flash-3.8, argon-4, and gpt-oss-120b were removed upstream (Nov 30, 2026; flash/argon still exist Enterprise-only upstream): omit tier and pass an exact display label via model if your account still has one.",
+      description: "Default hydrogen-4-med. Tier table, plan limits, removed tiers: skill opencode-agy.",
     },
     dir: {
       type: "string",
-      description:
-        "Workspace directory to give agy (--add-dir). Must resolve inside the workspace root (AGY_WORKSPACE_ROOT, default: the current project).",
+      description: "Workspace directory (--add-dir). Must resolve inside the workspace root (AGY_WORKSPACE_ROOT).",
     },
     project: {
       type: "string",
-      description: "Project name to pass to agy (--project <value>; ignored in workspace='copy').",
+      description: "Google Cloud project (--project); ignored in workspace='copy'.",
     },
     timeout: {
       oneOf: [{ type: "string" }, { type: "number" }],
-      description:
-        "Timeout for agy. Accepts duration strings like '5m', '10m', '300s', or a positive integer of milliseconds (e.g. 300000). " +
-        "Numbers are normalized to a proper duration (300000 → '5m'). " +
-        "Default: '15m' for every tier. " +
-        "Values that are not a positive duration are rejected with INVALID_TIMEOUT. " +
-        "Hard upper bound: any value above 4h is clamped to '4h'. " +
-        "For long tasks (big merges, heavy refactors) use '15m' or '30m'.",
+      description: "Duration ('15m', '300s') or ms integer. Default 15m; above 4h is clamped to '4h'; invalid values are rejected with INVALID_TIMEOUT.",
     },
     yolo: {
       type: "boolean",
-      description:
-        "Auto-approve every tool inside agy (--dangerously-skip-permissions). Requires sandbox: true and host consent (AGY_ALLOW_YOLO=1); otherwise the call is rejected with YOLO_NOT_APPROVED.",
+      description: "Auto-approve every agy tool. Requires sandbox: true and host consent (AGY_ALLOW_YOLO=1), else YOLO_NOT_APPROVED.",
     },
     sandbox: {
       type: "boolean",
-      description:
-        "Run agy with terminal restrictions enabled (--sandbox). Recommended when giving broad permissions. " +
-        "Does not restrict file reads — only restricts terminal commands.",
+      description: "Restrict terminal commands only (--sandbox); file reads still work.",
     },
     continue: {
       type: "boolean",
-      description:
-        "Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work.",
+      description: "Resume the latest agy conversation (--continue).",
     },
     disableSlashCommands: {
       type: "boolean",
-      description:
-        "Disable agy slash-command expansion (--disable-slash-commands). Requires agy >= 1.5.21; an older or unverifiable agy fails closed with SLASH_FLAG_UNSUPPORTED.",
+      description: "Forward --disable-slash-commands (needs agy >= 1.5.21, else SLASH_FLAG_UNSUPPORTED).",
     },
     conversation: {
       type: "string",
@@ -87,25 +74,21 @@ export const AGY_V2_TOOL_SCHEMA = {
     },
     model: {
       type: "string",
-      description:
-        "Exact model name override (advanced / future-proof). Example: 'Claude Sonnet 5.5 (High)'.",
+      description: "Exact model label override, e.g. 'Claude Sonnet 5.5 (High)'.",
     },
     workspace: {
       type: "string",
       enum: ["copy", "project"],
-      description:
-        "Workspace isolation mode. Default: 'copy' (overridable via AGY_DEFAULT_WORKSPACE=project). 'copy' runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; 'project' runs directly in the project directory.",
+      description: "'copy' (default) = isolated copy, code mode returns patch paths; 'project' = run in the project dir. See skill opencode-agy.",
     },
     mode: {
       type: "string",
       enum: ["review", "code"],
-      description:
-        "Task mode with exploration-cap rules. Requires workspace='copy'. 'review' forbids edits and cites file:line; 'code' adds --mode accept-edits and returns patch paths.",
+      description: "'review' (read-only, cites file:line) or 'code' (returns patch paths); needs workspace='copy'.",
     },
     agent: {
       type: "string",
-      description:
-        "Slim agent name (--agent <name>, allowed: [A-Za-z0-9._-]+). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing.",
+      description: "Slim agent name; default 'gemini-task-worker' for copy/review/code, 'none' disables. See skill opencode-agy.",
     },
   },
   required: ["prompt"],
@@ -291,14 +274,7 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
     await ctx.tool.transform((editor: any) => {
       upsertRegistryEntry(editor, "agy", {
         name: "agy",
-        description:
-          "Delegate a well-scoped task to Antigravity (agy / Gemini) in headless mode. " +
-          "Best for bulk work, scaffolding, tests, research, or cross-model verification. " +
-          "The main agent MUST verify the result. " +
-          "Supports resume (`continue` / `conversation`) and `--sandbox` for safer tool use. " +
-          "`dir` is confined to the workspace root; for local file analysis (PDF, PNG, images) set `dir` to the file's directory inside that root. " +
-          "`yolo: true` additionally requires `sandbox: true` and host consent; it auto-approves every tool inside agy. " +
-          "`sandbox: true` is compatible with file reads (restricts only terminal commands).",
+        description: "Delegate a scoped task to Antigravity (agy / Gemini) headless: bulk work, tests, research, cross-model review. Verify the result. Tiers, resume, yolo, errors: skill opencode-agy.",
         schema: AGY_V2_TOOL_SCHEMA,
         input: AGY_V2_TOOL_SCHEMA,
         parameters: AGY_V2_TOOL_SCHEMA,

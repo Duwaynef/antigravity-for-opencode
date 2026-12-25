@@ -135,8 +135,8 @@ describe("Versioned tier contracts", () => {
     expect(EXPECTED_TIERS.indexOf("helium-hi")).toBe(EXPECTED_TIERS.indexOf("carbon-4-lo") + 1);
     expect(EXPECTED_TIERS.indexOf("hydrogen-4-hi")).toBe(EXPECTED_TIERS.indexOf("helium-xhigh") + 1);
     expect(v1Description).toBe(v2Description);
-    expect(v2Description).toContain("helium-* works on every plan like hydrogen");
-    expect(v2Description).toContain("removed upstream");
+    expect(v2Description).toContain("Default hydrogen-4-med");
+    expect(v2Description).toContain("skill opencode-agy");
     expect(v2Description).not.toContain("Gemini 4 ");
   });
 

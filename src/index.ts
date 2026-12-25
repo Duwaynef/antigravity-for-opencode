@@ -28,68 +28,53 @@ const v1Server: Plugin = async (ctx) => {
   return {
     tool: {
       agy: tool({
-        description:
-          "Delegate a well-scoped task to Antigravity (agy / Gemini) in headless mode. " +
-          "Best for bulk work, scaffolding, tests, research, or cross-model verification. " +
-          "The main agent MUST verify the result. " +
-          "Supports resume (`continue` / `conversation`) and `--sandbox` for safer tool use. " +
-          "`dir` must be the workspace root or a directory inside it (AGY_WORKSPACE_ROOT, default: the current project). " +
-          "For local file analysis (PDF, PNG, images), set `dir` to the file's directory inside that root; " +
-          "`yolo: true` additionally requires `sandbox: true` and host consent (AGY_ALLOW_YOLO=1), because it auto-approves every tool. " +
-          "`sandbox: true` is compatible with file reads (restricts only terminal commands).",
+        description: "Delegate a scoped task to Antigravity (agy / Gemini) headless: bulk work, tests, research, cross-model review. Verify the result. Tiers, resume, yolo, errors: skill opencode-agy.",
 
         args: {
           prompt: tool.schema
             .string()
-            .describe("The task to send to agy/Gemini. Be specific and scoped."),
+            .describe("Self-contained task for agy; specific and scoped."),
 
           tier: tool.schema
             .enum(["claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "neon-4-hi", "neon-4-med", "neon-4-lo", "neon-4-xhigh", "carbon-4-hi", "carbon-4-med", "carbon-4-lo", "helium-hi", "helium-med", "helium-lo", "helium-xhigh", "hydrogen-4-hi", "hydrogen-4-med", "hydrogen-4-lo", "hydrogen-4-xhigh"])
             .optional()
-            .describe("Default hydrogen-4-med (Gemini Hydrogen Medium, works on every plan; blocked by the budget gate with BUDGET_GATE_REFUSED unless AGY_GATE_UNKNOWN_ALLOW includes hydrogen-4-med). helium-* works on every plan like hydrogen. claude-*-5-5 needs paid non-trial Pro/Ultra/Enterprise. neon-4/carbon-4 need paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. flash-3.8, argon-4, and gpt-oss-120b were removed upstream (Nov 30, 2026; flash/argon still exist Enterprise-only upstream): omit tier and pass an exact display label via model if your account still has one."),
+            .describe("Default hydrogen-4-med. Tier table, plan limits, removed tiers: skill opencode-agy."),
 
           dir: tool.schema
             .string()
             .optional()
-            .describe("Workspace directory to give agy (--add-dir). Must resolve inside the workspace root (AGY_WORKSPACE_ROOT, default: the current project)."),
+            .describe("Workspace directory (--add-dir). Must resolve inside the workspace root (AGY_WORKSPACE_ROOT)."),
 
           project: tool.schema
             .string()
             .optional()
-            .describe("Project name to pass to agy (--project <value>; ignored in workspace='copy')."),
+            .describe("Google Cloud project (--project); ignored in workspace='copy'."),
 
           timeout: tool.schema
             .union([tool.schema
             .string(), tool.schema.number()])
             .optional()
-            .describe(
-              "Timeout for agy. Accepts duration strings like '5m', '10m', '300s', or a positive integer of milliseconds (e.g. 300000). " +
-              "Numbers are normalized to a proper duration (300000 → '5m'). " +
-              "Default: '15m' for every tier. " +
-              "Values that are not a positive duration are rejected with INVALID_TIMEOUT. " +
-              "Hard upper bound: any value above 4h is clamped to '4h'. " +
-              "For long tasks (big merges, heavy refactors) use '15m' or '30m'."
-            ),
+            .describe("Duration ('15m', '300s') or ms integer. Default 15m; above 4h is clamped to '4h'; invalid values are rejected with INVALID_TIMEOUT."),
 
           yolo: tool.schema
             .boolean()
             .optional()
-            .describe("Auto-approve every tool inside agy (--dangerously-skip-permissions). Requires sandbox: true and host consent (AGY_ALLOW_YOLO=1); otherwise the call is rejected with YOLO_NOT_APPROVED."),
+            .describe("Auto-approve every agy tool. Requires sandbox: true and host consent (AGY_ALLOW_YOLO=1), else YOLO_NOT_APPROVED."),
 
           sandbox: tool.schema
             .boolean()
             .optional()
-            .describe("Run agy with terminal restrictions enabled (--sandbox). Recommended when giving broad permissions. " + "Does not restrict file reads — only restricts terminal commands."),
+            .describe("Restrict terminal commands only (--sandbox); file reads still work."),
 
           continue: tool.schema
             .boolean()
             .optional()
-            .describe("Resume the most recent agy conversation (--continue). Useful for long-running or multi-turn work."),
+            .describe("Resume the latest agy conversation (--continue)."),
 
           disableSlashCommands: tool.schema
             .boolean()
             .optional()
-            .describe("Disable agy slash-command expansion (--disable-slash-commands). Requires agy >= 1.5.21; an older or unverifiable agy fails closed with SLASH_FLAG_UNSUPPORTED."),
+            .describe("Forward --disable-slash-commands (needs agy >= 1.5.21, else SLASH_FLAG_UNSUPPORTED)."),
 
           conversation: tool.schema
             .string()
@@ -99,22 +84,22 @@ const v1Server: Plugin = async (ctx) => {
           model: tool.schema
             .string()
             .optional()
-            .describe("Exact model name override (advanced / future-proof). Example: 'Claude Sonnet 5.5 (High)'."),
+            .describe("Exact model label override, e.g. 'Claude Sonnet 5.5 (High)'."),
 
           workspace: tool.schema
             .enum(["copy", "project"])
             .optional()
-            .describe("Workspace isolation mode. Default: 'copy' (overridable via AGY_DEFAULT_WORKSPACE=project). 'copy' runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; 'project' runs directly in the project directory."),
+            .describe("'copy' (default) = isolated copy, code mode returns patch paths; 'project' = run in the project dir. See skill opencode-agy."),
 
           mode: tool.schema
             .enum(["review", "code"])
             .optional()
-            .describe("Task mode with exploration-cap rules. Requires workspace='copy'. 'review' forbids edits and cites file:line; 'code' adds --mode accept-edits and returns patch paths."),
+            .describe("'review' (read-only, cites file:line) or 'code' (returns patch paths); needs workspace='copy'."),
 
           agent: tool.schema
             .string()
             .optional()
-            .describe("Slim agent name (--agent <name>, allowed: [A-Za-z0-9._-]+). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing."),
+            .describe("Slim agent name; default 'gemini-task-worker' for copy/review/code, 'none' disables. See skill opencode-agy."),
         },
 
         async execute(args, context) {
