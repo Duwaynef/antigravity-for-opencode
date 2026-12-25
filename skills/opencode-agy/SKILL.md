@@ -44,7 +44,7 @@ agy starts from zero, so the prompt must stand alone:
 | `disableSlashCommands` | Optional boolean, default off. Forwards `--disable-slash-commands` so agy does not expand slash/skill syntax. Requires agy >= 1.5.21; older or unverifiable versions return `SLASH_FLAG_UNSUPPORTED`. |
 | `workspace` | `copy` (default; `AGY_DEFAULT_WORKSPACE=project` flips it) runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; `project` runs directly in the project directory. |
 | `mode` | `review` (forbids edits, cites `file:line`) or `code` (adds `--mode accept-edits`, returns patch paths). Exploration-cap rules apply; requires `workspace: copy`. |
-| `agent` | Slim agent name (`--agent`, `[A-Za-z0-9._-]+`). Default `gemini-task-worker` when workspace is copy or mode is review/code; `none` or empty disables. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
+| `agent` | Slim agent name (`--agent`, `[A-Za-z0-9._-]+`). Default `gemini-task-worker` in every workspace (copy and project) and mode; an explicit `agent` overrides it; `none` or empty disables. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
 
 Output caps: stdout is cut at 100,000 bytes, and stderr is shown at 2,000 chars (the plugin captures 64 KB of stderr internally, for classification only). Truncated stdout is cut at the cap and carries a `[truncated ...]` marker, so look for the marker. A suspiciously short result is something else (a denied tool, `EMPTY_OUTPUT`, an early exit), not truncation.
 

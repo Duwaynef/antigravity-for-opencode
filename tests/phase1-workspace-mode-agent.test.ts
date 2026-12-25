@@ -301,7 +301,7 @@ describe("F5: mode rules & validation", () => {
 });
 
 describe("F4: agent resolution & argv building", () => {
-  test("defaults to gemini-task-worker for copy/review/code, none for project", () => {
+  test("defaults to gemini-task-worker in every workspace and mode (project included)", () => {
     const existsYes = () => true;
     expect(resolveAgent(undefined, { workspace: "copy", existsFn: existsYes })).toEqual({
       name: DEFAULT_AGENT_NAME,
@@ -312,6 +312,15 @@ describe("F4: agent resolution & argv building", () => {
       requested: DEFAULT_AGENT_NAME,
     });
     expect(resolveAgent(undefined, { workspace: "project", existsFn: existsYes })).toEqual({
+      name: DEFAULT_AGENT_NAME,
+      requested: DEFAULT_AGENT_NAME,
+    });
+    // explicit agent still overrides; "none" still disables, also in project mode
+    expect(resolveAgent("my-agent", { workspace: "project", existsFn: existsYes })).toEqual({
+      name: "my-agent",
+      requested: "my-agent",
+    });
+    expect(resolveAgent("none", { workspace: "project", existsFn: existsYes })).toEqual({
       requested: "none",
     });
   });

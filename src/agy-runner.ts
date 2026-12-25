@@ -84,7 +84,7 @@ export interface AgyOptions {
   workspace?: AgyWorkspace;
   /** Task mode: "review" or "code" (requires workspace: "copy"). */
   mode?: AgyMode;
-  /** Slim agent name (`--agent`). Defaults to `gemini-task-worker` for copy/review/code; "none" disables. */
+  /** Slim agent name (`--agent`). Defaults to `gemini-task-worker` in every workspace (copy and project) and mode; "none" disables. */
   agent?: string;
   signal?: AbortSignal;
   /** Overrides for the host policy; omitted fields fall back to env/cwd. */
@@ -480,8 +480,8 @@ export interface AgentResolution {
 /**
  * Resolve the `--agent` flag for a run.
  *
- * Defaults to `gemini-task-worker` when `workspace === "copy"` or `mode` is
- * `"review"`/`"code"`. `"none"` or `""` disables it. Missing
+ * Defaults to `gemini-task-worker` in every workspace (`"copy"` and `"project"`)
+ * and mode. An explicit `agent` overrides it; `"none"` or `""` disables it. Missing
  * `~/.gemini/config/agents/<name>.md` logs a warning and skips the flag
  * (mirrors gemini-task resolve_agent).
  */
@@ -508,10 +508,8 @@ export function resolveAgent(
       );
     }
     requested = explicit;
-  } else if (opts.workspace === "copy" || opts.mode === "review" || opts.mode === "code") {
-    requested = DEFAULT_AGENT_NAME;
   } else {
-    return { requested: "none" };
+    requested = DEFAULT_AGENT_NAME;
   }
 
   const home = opts.home ?? process.env.HOME ?? homedir();

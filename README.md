@@ -115,7 +115,7 @@ The main agent calls the `agy` tool to delegate scoped work:
 | `disableSlashCommands` | `boolean` | Optional, default off. Forwards `--disable-slash-commands` so agy does not expand slash/skill syntax in the prompt. Requires agy >= 1.5.21; older or unverifiable versions return `SLASH_FLAG_UNSUPPORTED`. |
 | `workspace` | `"copy" \| "project"` | Workspace isolation mode. Default: `"copy"` (overridable via `AGY_DEFAULT_WORKSPACE=project`). `"copy"` runs agy inside an isolated working-tree copy via `gemini-task-mcp` and returns patch paths in `code` mode; `"project"` runs directly in the project directory (legacy behaviour). |
 | `mode` | `"review" \| "code"` | Task mode with exploration-cap rules (requires `workspace: "copy"`). `"review"` forbids edits and cites `file:line`; `"code"` adds `--mode accept-edits`, caps the answer, and returns patch paths (`changes.patch` / `turn-N.patch`). |
-| `agent` | `string` | Slim agent name (`--agent <name>`, allowed: `[A-Za-z0-9._-]+`). Defaults to `gemini-task-worker` when `workspace: "copy"` or `mode` is `review`/`code`; pass `"none"` or `""` to disable. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
+| `agent` | `string` | Slim agent name (`--agent <name>`, allowed: `[A-Za-z0-9._-]+`). Defaults to `gemini-task-worker` in every workspace (`"copy"` and `"project"`) and mode; pass `"none"` or `""` to disable. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
 
 #### Host policy
 
