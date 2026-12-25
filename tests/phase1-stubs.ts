@@ -33,7 +33,8 @@ export function phase1PermissiveStubs(): Phase1Deps {
   };
 }
 
-let stateDirEnsured = false;
+let prevStateDir: string | undefined;
+let stateDirSaved = false;
 
 /**
  * Install the stubs and make sure GEMINI_TASK_STATE_DIR never points at the
@@ -42,11 +43,14 @@ let stateDirEnsured = false;
  * dir chosen by the test runner) is respected.
  */
 export function installPhase1Stubs(): void {
-  if (!stateDirEnsured && !process.env.GEMINI_TASK_STATE_DIR) {
+  if (!stateDirSaved) {
+    prevStateDir = process.env.GEMINI_TASK_STATE_DIR;
+    stateDirSaved = true;
+  }
+  if (!process.env.GEMINI_TASK_STATE_DIR) {
     process.env.GEMINI_TASK_STATE_DIR = mkdtempSync(
       path.join(tmpdir(), "opencode-agy-test-state-")
     );
-    stateDirEnsured = true;
   }
   setPhase1DepsForTests(phase1PermissiveStubs());
 }
@@ -54,4 +58,10 @@ export function installPhase1Stubs(): void {
 /** Restore the real phase-1 implementations for subsequent test files. */
 export function restorePhase1Real(): void {
   setPhase1DepsForTests(null);
+  if (stateDirSaved) {
+    if (prevStateDir === undefined) delete process.env.GEMINI_TASK_STATE_DIR;
+    else process.env.GEMINI_TASK_STATE_DIR = prevStateDir;
+    prevStateDir = undefined;
+    stateDirSaved = false;
+  }
 }

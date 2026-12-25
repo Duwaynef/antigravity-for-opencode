@@ -32,6 +32,8 @@ A thin, non-intrusive OpenCode plugin that spawns the official `agy` CLI as a sa
 
 - The **Antigravity CLI** (`agy`): installed, on your `PATH`, and signed in (run `agy` once interactively to authenticate)
 - **OpenCode** 1.x or 2.x
+- **`gemini-task`** on your `PATH`: required for the fail-closed budget gate (`BUDGET_GATE_REFUSED` if missing or refusing)
+- **`python3`**, **`git`**, and **`gemini-task-mcp`** (default `~/.local/bin/gemini-task-mcp`, or `GEMINI_TASK_MCP_PATH`): required for the default `workspace: "copy"` mode. Without them (or outside a git repo), pass `workspace: "project"` or set `AGY_DEFAULT_WORKSPACE=project`.
 
 ## Installation
 
@@ -101,9 +103,9 @@ The main agent calls the `agy` tool to delegate scoped work:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `prompt` | `string` | **Required.** The task to send to agy. |
-| `tier` | `string` | Model tier, see [Model tiers](#model-tiers). Default: `hydrogen-4-med`. |
+| `tier` | `string` | Model tier, see [Model tiers](#model-tiers). Default: `hydrogen-4-med` (**blocked by the budget gate with `BUDGET_GATE_REFUSED` unless `AGY_GATE_UNKNOWN_ALLOW` includes `hydrogen-4-med`**). |
 | `dir` | `string` | Workspace directory exposed to agy (`--add-dir`). Must resolve *inside* the workspace root (`AGY_WORKSPACE_ROOT`, default: the current project). Anything outside — `/`, `../..`, a symlink pointing out — is rejected with `DIR_NOT_ALLOWED`. |
-| `project` | `string` | Project name passed to agy (`--project <value>`), e.g. to scope work to a specific Google Cloud project. |
+| `project` | `string` | Project name passed to agy (`--project <value>`), e.g. to scope work to a specific Google Cloud project. Ignored when `workspace: "copy"` so it cannot point at the real repo. |
 | `timeout` | `string \| number` | Duration like `30m` or `300s`, or a positive integer of milliseconds (`300000` = `5m`). Default `15m` for all tiers, hard cap `4h` (anything above is clamped). Zero, negative, fractional-unit (`5.5h`), day (`1d`), and unparseable values are rejected with `INVALID_TIMEOUT`. |
 | `yolo` | `boolean` | Auto-approve permissions inside agy (`--dangerously-skip-permissions`). Requires **both** `sandbox: true` and host consent (`AGY_ALLOW_YOLO=1`); otherwise the call is rejected with `YOLO_NOT_APPROVED`. Since Agy 1.3.2 this no longer auto-approves `/plan` artifacts. |
 | `sandbox` | `boolean` | Run agy with terminal restrictions (`--sandbox`). Can block merge or filesystem-heavy work. |
@@ -113,7 +115,7 @@ The main agent calls the `agy` tool to delegate scoped work:
 | `disableSlashCommands` | `boolean` | Optional, default off. Forwards `--disable-slash-commands` so agy does not expand slash/skill syntax in the prompt. Requires agy >= 1.5.21; older or unverifiable versions return `SLASH_FLAG_UNSUPPORTED`. |
 | `workspace` | `"copy" \| "project"` | Workspace isolation mode. Default: `"copy"` (overridable via `AGY_DEFAULT_WORKSPACE=project`). `"copy"` runs agy inside an isolated working-tree copy via `gemini-task-mcp` and returns patch paths in `code` mode; `"project"` runs directly in the project directory (legacy behaviour). |
 | `mode` | `"review" \| "code"` | Task mode with exploration-cap rules (requires `workspace: "copy"`). `"review"` forbids edits and cites `file:line`; `"code"` adds `--mode accept-edits`, caps the answer, and returns patch paths (`changes.patch` / `turn-N.patch`). |
-| `agent` | `string` | Slim agent name (`--agent <name>`). Defaults to `gemini-task-worker` when `workspace: "copy"` or `mode` is `review`/`code`; pass `"none"` or `""` to disable. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
+| `agent` | `string` | Slim agent name (`--agent <name>`, allowed: `[A-Za-z0-9._-]+`). Defaults to `gemini-task-worker` when `workspace: "copy"` or `mode` is `review`/`code`; pass `"none"` or `""` to disable. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
 
 #### Host policy
 
@@ -124,7 +126,7 @@ These environment variables bound what the tool may do. All are read by the plug
 | `AGY_WORKSPACE_ROOT` | current working directory | The only directory tree `dir` may point into. |
 | `AGY_ALLOW_YOLO` | unset (`false`) | Set to `1` to permit `yolo: true` (still requires `sandbox: true`). |
 | `AGY_DEFAULT_WORKSPACE` | `copy` | Default `workspace` when omitted (`copy` or `project`). |
-| `AGY_GATE_UNKNOWN_ALLOW` | unset (block all unknown tiers) | Comma-separated tier slugs that `gemini-task` cannot price to permit past the fail-closed budget gate: every family except Neon and Helium (see [Model tiers](#model-tiers)), plus custom `model` overrides. |
+| `AGY_GATE_UNKNOWN_ALLOW` | unset (block all unknown tiers) | Comma-separated tier slugs (or exact `model` overrides) that `gemini-task` cannot price to permit past the fail-closed budget gate (`BUDGET_GATE_REFUSED`). Every family except Neon and Helium — including the default `hydrogen-4-med` — plus any explicit `model` override is blocked unless listed here. |
 | `GEMINI_TASK_STATE_DIR` | `~/.local/state/gemini-task` | Directory where `usage.log` rows are appended. |
 | `GEMINI_TASK_MCP_PATH` | `~/.local/bin/gemini-task-mcp` | Override path to the `gemini-task-mcp` Python script used for `copy` mode. |
 
@@ -204,7 +206,7 @@ Twenty-one tiers across six families: Claude Sonnet 5.5, Claude Opus 5.5, Gemini
 | `hydrogen-4-hi` / `hydrogen-4-med` / `hydrogen-4-lo` / `hydrogen-4-xhigh` | Gemini Hydrogen | every plan |
 
 > [!NOTE]
-> Gemini 4 Neon launched Nov 18, 2026. Neon needs paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. This plugin explicitly selects `hydrogen-4-med` by default, which works on every plan. Google's launch announcement states a 1M-token context window; Antigravity's model documentation lists up to 512K tokens. These are published figures, not CLI capacity measurements. Check `agy models` for your account's catalog.
+> Gemini 4 Neon launched Nov 18, 2026. Neon needs paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. This plugin explicitly selects `hydrogen-4-med` by default, which works on every plan **but is blocked by the fail-closed budget gate (`BUDGET_GATE_REFUSED`) unless `AGY_GATE_UNKNOWN_ALLOW` includes `hydrogen-4-med`**. Google's launch announcement states a 1M-token context window; Antigravity's model documentation lists up to 512K tokens. These are published figures, not CLI capacity measurements. Check `agy models` for your account's catalog.
 
 > [!NOTE]
 > `hydrogen-4-*` works on every plan. Run `agy models` to inspect your account's catalog.
@@ -223,7 +225,8 @@ Twenty-one tiers across six families: Claude Sonnet 5.5, Claude Opus 5.5, Gemini
 ## Safety & isolation
 
 - Stdin is always detached, so agy can never wait on interactive input.
-- Every failure — timeout, quota, auth, crash, empty output, missing CLI — is returned as `AGY_ERROR [<CODE>]` text plus metadata; the host process stays up.
+- Every failure — timeout, quota, auth, crash, empty output, missing CLI, budget gate refusal (`BUDGET_GATE_REFUSED`) — is returned as `AGY_ERROR [<CODE>]` text plus metadata; the host process stays up.
+- A fail-closed budget gate (`gemini-task --status`) runs before every invocation. Only `neon-4-*` and `helium-*` tiers are priced by `gemini-task`; all other tiers (including the default `hydrogen-4-med`) and any explicit `model` override are blocked with `BUDGET_GATE_REFUSED` unless listed in `AGY_GATE_UNKNOWN_ALLOW`.
 - The child inherits an explicit allowlist of environment variables (PATH, HOME, locale, proxy, XDG, TLS trust), never the host's full environment, and runs with the workspace root (or the granted `dir`) as its working directory.
 - Secrets are scrubbed from everything surfaced to the caller — stdout, stderr, and error messages — and agy's log is teed to a private, owner-only (`0700`) temp directory that is removed on every exit path.
 - Output is capped at 100,000 bytes / 2,000 bytes of stderr, enforced while the stream is read rather than after buffering it all.

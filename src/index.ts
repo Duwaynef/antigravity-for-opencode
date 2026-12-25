@@ -46,7 +46,7 @@ const v1Server: Plugin = async (ctx) => {
           tier: tool.schema
             .enum(["claude-sonnet-5-5-hi", "claude-sonnet-5-5-med", "claude-sonnet-5-5-lo", "claude-opus-5-5-hi", "claude-opus-5-5-med", "claude-opus-5-5-lo", "neon-4-hi", "neon-4-med", "neon-4-lo", "neon-4-xhigh", "carbon-4-hi", "carbon-4-med", "carbon-4-lo", "helium-hi", "helium-med", "helium-lo", "helium-xhigh", "hydrogen-4-hi", "hydrogen-4-med", "hydrogen-4-lo", "hydrogen-4-xhigh"])
             .optional()
-            .describe("Default hydrogen-4-med (Gemini Hydrogen Medium, works on every plan). helium-* works on every plan like hydrogen. claude-*-5-5 needs paid non-trial Pro/Ultra/Enterprise. neon-4/carbon-4 need paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. flash-3.8, argon-4, and gpt-oss-120b were removed upstream (Nov 30, 2026; flash/argon still exist Enterprise-only upstream): omit tier and pass an exact display label via model if your account still has one."),
+            .describe("Default hydrogen-4-med (Gemini Hydrogen Medium, works on every plan; blocked by the budget gate with BUDGET_GATE_REFUSED unless AGY_GATE_UNKNOWN_ALLOW includes hydrogen-4-med). helium-* works on every plan like hydrogen. claude-*-5-5 needs paid non-trial Pro/Ultra/Enterprise. neon-4/carbon-4 need paid Pro/Ultra/Enterprise or an eligible-device Pro trial; not on Free/Plus. flash-3.8, argon-4, and gpt-oss-120b were removed upstream (Nov 30, 2026; flash/argon still exist Enterprise-only upstream): omit tier and pass an exact display label via model if your account still has one."),
 
           dir: tool.schema
             .string()
@@ -56,7 +56,7 @@ const v1Server: Plugin = async (ctx) => {
           project: tool.schema
             .string()
             .optional()
-            .describe("Project name to pass to agy (--project <value>)."),
+            .describe("Project name to pass to agy (--project <value>; ignored in workspace='copy')."),
 
           timeout: tool.schema
             .union([tool.schema
@@ -114,7 +114,7 @@ const v1Server: Plugin = async (ctx) => {
           agent: tool.schema
             .string()
             .optional()
-            .describe("Slim agent name (--agent <name>). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing."),
+            .describe("Slim agent name (--agent <name>, allowed: [A-Za-z0-9._-]+). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing."),
         },
 
         async execute(args, context) {

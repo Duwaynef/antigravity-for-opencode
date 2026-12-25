@@ -3,10 +3,10 @@ import { mkdtemp, chmod, rm } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "os";
 import path from "node:path";
-import { resolveWorkspace, buildWorkspaceCopy, runPostTurn, type AgyWorkspace, type WorkspaceCopyInfo } from "./agy-workspace";
-import { resolveMode, wrapPromptWithMode, capAnswer, type AgyMode } from "./agy-mode";
-import { checkBudgetGate } from "./agy-gate";
-import { appendUsageLog, parseAgyJsonOutput, readUsagePct, UNKNOWN_USAGE_PCT, type UsagePct } from "./agy-usage";
+import { resolveWorkspace, buildWorkspaceCopy, runPostTurn, WORKSPACE_CMD_TIMEOUT_MS, type AgyWorkspace, type WorkspaceCopyInfo } from "./agy-workspace";
+import { resolveMode, wrapPromptWithMode, capAnswer, MAX_ANSWER_CHARS, type AgyMode } from "./agy-mode";
+import { checkBudgetGate, GATE_TIMEOUT_MS } from "./agy-gate";
+import { appendUsageLog, parseAgyJsonOutput, readUsagePct, UNKNOWN_USAGE_PCT, USAGE_PROBE_TIMEOUT_MS, type UsagePct } from "./agy-usage";
 
 export function parseAgyVersion(raw: string): {
   major: number; minor: number; patch: number; prerelease?: string;
@@ -466,6 +466,7 @@ function modelUsed(opts: AgyOptions): string {
 }
 
 export const DEFAULT_AGENT_NAME = "gemini-task-worker";
+const AGENT_NAME_RE = /^[A-Za-z0-9._-]+$/;
 
 export interface AgentResolution {
   /** Agent name to pass to `--agent`, omitted when disabled or file missing. */
@@ -499,6 +500,13 @@ export function resolveAgent(
   let requested: string;
   if (explicit !== undefined) {
     assertNotFlagLike("agent", explicit);
+    if (!AGENT_NAME_RE.test(explicit)) {
+      throw new AgyError(
+        `Invalid agent name: ${JSON.stringify(explicit)} (allowed: [A-Za-z0-9._-]+)`,
+        "INVALID_ARGUMENT",
+        { argument: "agent" }
+      );
+    }
     requested = explicit;
   } else if (opts.workspace === "copy" || opts.mode === "review" || opts.mode === "code") {
     requested = DEFAULT_AGENT_NAME;
@@ -592,7 +600,7 @@ function prepareAgy(opts: AgyOptions): PreparedAgy {
   const args: string[] = ["--model", model, "--print-timeout", timeout];
 
   if (dir) args.push("--add-dir", dir);
-  if (opts.project) args.push("--project", opts.project);
+  if (opts.project && workspace !== "copy") args.push("--project", opts.project);
   if (opts.yolo === true) args.push("--dangerously-skip-permissions");
   if (opts.sandbox === true) args.push("--sandbox");
   if (opts.continue === true) args.push("--continue");
@@ -612,6 +620,8 @@ export type SpawnFn = typeof spawn;
 
 /** Hard caps on what a chatty (or hostile) child can make the host buffer. */
 export const MAX_STDOUT_BYTES = 100_000;
+/** Envelope read cap when `--output-format json` is active so JSON parsing runs before display truncation. */
+const MAX_JSON_ENVELOPE_BYTES = MAX_STDOUT_BYTES * 4;
 /** Cap on the stderr copy surfaced to callers; classification captures more. */
 export const MAX_STDERR_BYTES = 2_000;
 /** Bounded stderr capture kept in memory for error classification only. */
@@ -619,6 +629,61 @@ const MAX_STDERR_CAPTURE_BYTES = 64_000;
 
 /** How long a terminated child gets to exit before SIGKILL. */
 const KILL_GRACE_MS = 2_000;
+/** How long a terminated helper subprocess (gate/usage/python) gets before SIGKILL. */
+export const HELPER_KILL_GRACE_MS = 3_000;
+
+/**
+ * Terminate a helper child with SIGTERM, escalating to SIGKILL after graceMs
+ * if it has not exited, and await its exit.
+ */
+export async function terminateAndWait(
+  proc: any,
+  graceMs: number = HELPER_KILL_GRACE_MS
+): Promise<void> {
+  try {
+    proc.kill("SIGTERM");
+  } catch {
+    // already gone
+  }
+  const exited = proc?.exited;
+  if (typeof exited?.then !== "function") return;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
+  let killed = false;
+  const gracePromise = new Promise<void>((resolve) => {
+    escalation = setTimeout(() => {
+      killed = true;
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
+      resolve();
+    }, graceMs);
+    escalation.unref?.();
+  });
+  try {
+    await Promise.race([exited.then(() => {}, () => {}), gracePromise]);
+    if (killed) {
+      await exited.then(() => {}, () => {});
+    }
+  } finally {
+    if (escalation) clearTimeout(escalation);
+  }
+}
+
+function isUnknownOutputFormatFlagError(stderr: string): boolean {
+  const s = (stderr || "").toLowerCase();
+  return (
+    s.includes("output-format") &&
+    (s.includes("unknown flag") ||
+      s.includes("unknown option") ||
+      s.includes("unrecognized option") ||
+      s.includes("unrecognized flag") ||
+      s.includes("invalid flag") ||
+      s.includes("flag provided but not defined") ||
+      s.includes("not a valid flag"))
+  );
+}
 
 /**
  * Terminate the child: SIGTERM to the child process directly, then SIGKILL
@@ -830,7 +895,14 @@ export async function runAgy(
   const prepared = prepareAgy(opts);
   const args = prepared.args;
   const start = Date.now();
+  const totalBudgetMs = parseTimeoutMs(prepared.timeout);
+  const deadline = start + totalBudgetMs;
+  const remainingBudgetMs = () => Math.max(0, deadline - Date.now());
   const requestedConvId = opts.conversation;
+
+  if (opts.signal?.aborted) {
+    throw new AgyError("agy run aborted before starting", "ABORTED");
+  }
 
   const gateFn = phase1Deps.checkBudgetGate ?? checkBudgetGate;
   const logUsageLine = phase1Deps.appendUsageLog ?? appendUsageLog;
@@ -842,11 +914,13 @@ export async function runAgy(
     model: opts.model,
     spawnFn,
     cwd: prepared.cwd,
+    signal: opts.signal,
+    timeoutMs: Math.min(GATE_TIMEOUT_MS, Math.max(1, remainingBudgetMs())),
   });
   if (!gate.allow) {
     await logUsageLine({
       model: gate.slug,
-      result: "refused:usage-check",
+      result: `refused:${gate.refusalCode || "usage-check"}`,
       tokens: null,
       weeklyBefore: "?",
       weeklyAfter: "?",
@@ -858,6 +932,10 @@ export async function runAgy(
       model: gate.slug,
       reason: gate.reason,
     });
+  }
+
+  if (opts.signal?.aborted) {
+    throw new AgyError("agy run aborted", "ABORTED");
   }
 
   // Opt-in slash-command disabling is version-gated BEFORE the per-run 0700
@@ -873,23 +951,37 @@ export async function runAgy(
   }
 
   // F3: capture before-run quota percentages (best-effort, fails closed to "?").
-  const usageBefore: UsagePct = await readUsage(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+  const usageBefore: UsagePct = await readUsage(spawnFn, prepared.cwd, process.env, {
+    signal: opts.signal,
+    timeoutMs: Math.min(USAGE_PROBE_TIMEOUT_MS, Math.max(1, remainingBudgetMs())),
+    modelSlug: gate.slug,
+  }).catch(() => UNKNOWN_USAGE_PCT);
+
+  if (opts.signal?.aborted) {
+    throw new AgyError("agy run aborted", "ABORTED");
+  }
 
   // F1: when workspace === "copy", build an isolated copy via gemini-task-mcp.
   let workspaceCopy: WorkspaceCopyInfo | undefined;
   let effectiveCwd = prepared.cwd;
   if (prepared.workspace === "copy") {
     const buildCopy = phase1Deps.buildWorkspaceCopy ?? buildWorkspaceCopy;
-    workspaceCopy = await buildCopy(prepared.cwd, { spawnFn, mode: prepared.mode });
+    const relTarget =
+      opts.dir !== undefined ? path.relative(prepared.policy.workspaceRoot, prepared.cwd) : "";
+    const target = relTarget && relTarget !== "." ? relTarget : undefined;
+    workspaceCopy = await buildCopy(prepared.policy.workspaceRoot, {
+      spawnFn,
+      mode: prepared.mode,
+      ...(target ? { target } : {}),
+      signal: opts.signal,
+      timeoutMs: Math.min(WORKSPACE_CMD_TIMEOUT_MS, Math.max(1, remainingBudgetMs())),
+    });
     effectiveCwd = workspaceCopy.repoDir;
     const addDirIdx = args.indexOf("--add-dir");
     if (addDirIdx !== -1 && addDirIdx + 1 < args.length) {
       args[addDirIdx + 1] = effectiveCwd;
     }
   }
-
-  // F3: request JSON envelope for token usage extraction (with non-JSON fallback).
-  args.splice(args.indexOf("-p"), 0, "--output-format", "json");
 
   // Always tee agy's log to a unique temp file inside a fresh per-run 0700
   // directory under the OS temp dir. mkdtemp atomically creates a unique
@@ -900,10 +992,17 @@ export async function runAgy(
   let hostTimer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   let usageLogged = false;
-  const logUsage = async (resultLabel: string, tokens: Record<string, unknown> | null = null) => {
+  const logUsage = async (
+    resultLabel: string,
+    tokens: Record<string, unknown> | string | null = null
+  ) => {
     if (usageLogged) return;
     usageLogged = true;
-    const usageAfter: UsagePct = await readUsage(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+    const usageAfter: UsagePct = await readUsage(spawnFn, prepared.cwd, process.env, {
+      signal: opts.signal,
+      timeoutMs: USAGE_PROBE_TIMEOUT_MS,
+      modelSlug: gate.slug,
+    }).catch(() => UNKNOWN_USAGE_PCT);
     await logUsageLine({
       model: gate.slug,
       result: resultLabel,
@@ -918,61 +1017,113 @@ export async function runAgy(
   try {
     await chmod(logDir, 0o700);
     const logFile = path.join(logDir, "agy.log");
-    args.push("--log-file", logFile);
-    let proc;
-    try {
-      proc = spawnFn(["agy", ...args], {
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-        env: buildChildEnv(),
-        cwd: effectiveCwd,
-      });
-    } catch (err: any) {
-      await logUsage("error");
-      if (err?.code === "ENOENT" || String(err).toLowerCase().includes("not found")) {
-        throw new AgyError(
-          "agy CLI not found on PATH",
-          "AGY_NOT_FOUND",
-          {
-            original: scrubSecrets(String(err)),
-            durationMs: Date.now() - start,
-            ...convIdField(requestedConvId),
-          }
-        );
-      }
-      throw err;
-    }
 
-    if (opts.signal) {
-      if (opts.signal.aborted) {
-        terminateChild(proc);
-      } else {
-        abortHandler = () => {
-          terminateChild(proc);
+    const used = prepared.timeout;
+    const timeoutField: Record<string, unknown> = { timeout: used };
+
+    const runOnce = async (withJsonFormat: boolean) => {
+      const remainingMs = remainingBudgetMs();
+      if (remainingMs <= 0) {
+        timedOut = true;
+        return {
+          out: { text: "", dropped: 0 },
+          err: { text: "", dropped: 0 },
+          exit: 124,
         };
-        opts.signal.addEventListener("abort", abortHandler, { once: true });
       }
+      const invokeArgs = [...args];
+      const ptIdx = invokeArgs.indexOf("--print-timeout");
+      if (ptIdx !== -1 && ptIdx + 1 < invokeArgs.length) {
+        invokeArgs[ptIdx + 1] = formatMsToDuration(remainingMs);
+      }
+      if (withJsonFormat) {
+        invokeArgs.splice(invokeArgs.indexOf("-p"), 0, "--output-format", "json");
+      }
+      invokeArgs.push("--log-file", logFile);
+
+      let proc: any;
+      try {
+        proc = spawnFn(["agy", ...invokeArgs], {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+          env: buildChildEnv(),
+          cwd: effectiveCwd,
+        });
+      } catch (err: any) {
+        await logUsage("error");
+        if (err?.code === "ENOENT" || String(err).toLowerCase().includes("not found")) {
+          throw new AgyError(
+            "agy CLI not found on PATH",
+            "AGY_NOT_FOUND",
+            {
+              original: scrubSecrets(String(err)),
+              durationMs: Date.now() - start,
+              ...convIdField(requestedConvId),
+            }
+          );
+        }
+        throw err;
+      }
+
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          terminateChild(proc);
+        } else {
+          if (abortHandler) {
+            opts.signal.removeEventListener("abort", abortHandler);
+          }
+          abortHandler = () => {
+            terminateChild(proc);
+          };
+          opts.signal.addEventListener("abort", abortHandler, { once: true });
+        }
+      }
+
+      if (hostTimer) clearTimeout(hostTimer);
+      // Host-side backstop: agy's --print-timeout is advisory from this
+      // process's point of view, so enforce the remaining budget locally.
+      hostTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild(proc);
+      }, remainingMs + 1_000);
+      hostTimer.unref?.();
+
+      proc.stdin.end();
+
+      const readCap = withJsonFormat ? MAX_JSON_ENVELOPE_BYTES : MAX_STDOUT_BYTES;
+      const [out, err, exit] = await Promise.all([
+        readCapped(proc.stdout, readCap),
+        readCapped(proc.stderr, MAX_STDERR_CAPTURE_BYTES),
+        proc.exited,
+      ]);
+      if (hostTimer) {
+        clearTimeout(hostTimer);
+        hostTimer = undefined;
+      }
+      if (opts.signal && abortHandler) {
+        opts.signal.removeEventListener("abort", abortHandler);
+        abortHandler = undefined;
+      }
+      return { out, err, exit };
+    };
+
+    let usedJsonFormat = true;
+    let attempt = await runOnce(true);
+
+    // Retry once without --output-format json if this agy build does not recognize the flag.
+    if (
+      !timedOut &&
+      !opts.signal?.aborted &&
+      attempt.exit !== 0 &&
+      isUnknownOutputFormatFlagError(attempt.err.text)
+    ) {
+      usedJsonFormat = false;
+      attempt = await runOnce(false);
     }
 
-    // Host-side backstop: agy's --print-timeout is advisory from this
-    // process's point of view, so enforce the same budget locally.
-    hostTimer = setTimeout(() => {
-      timedOut = true;
-      terminateChild(proc);
-    }, parseTimeoutMs(prepared.timeout) + 1_000);
-    hostTimer.unref?.();
-
-    proc.stdin.end();
-
-    const [out, err, exit] = await Promise.all([
-      readCapped(proc.stdout, MAX_STDOUT_BYTES),
-      readCapped(proc.stderr, MAX_STDERR_CAPTURE_BYTES),
-      proc.exited,
-    ]);
-
+    const { out, err, exit } = attempt;
     const durationMs = Date.now() - start;
-    const stdoutText = out.dropped > 0 ? `${out.text}\n... [truncated ${out.dropped} bytes]` : out.text;
     // Classification runs on the full capture; the surfaced copy is capped
     // and carries an explicit truncation marker when it was cut.
     const stderrRaw = err.text;
@@ -983,11 +1134,6 @@ export async function runAgy(
     // — treat that as "no ID extracted" and keep moving.
     const extractedConvId = await readConvIdFromLog(logFile);
     const convId = requestedConvId || extractedConvId;
-
-    // The budget agy actually saw, echoed on every error from a real spawn
-    // (TIMEOUT, AGY_FAILED, EMPTY_OUTPUT, and the general classified path).
-    const used = prepared.timeout;
-    const timeoutField: Record<string, unknown> = { timeout: used };
 
     if (timedOut) {
       await logUsage("error");
@@ -1042,27 +1188,42 @@ export async function runAgy(
       );
     }
 
-    if (!stdoutText.trim()) {
+    // Parse the JSON envelope BEFORE the 100KB display truncation so valid
+    // JSON envelopes with overhead or >100KB responses don't break parsing.
+    const envelope = usedJsonFormat
+      ? parseAgyJsonOutput(out.text)
+      : { response: out.text, usage: null as Record<string, unknown> | null, wasJson: false };
+    const effectiveConvId = convId || envelope.conversationId;
+
+    if (!envelope.response.trim()) {
       await logUsage("error");
       throw new AgyError("agy returned empty output", "EMPTY_OUTPUT", {
         model: modelUsed(opts),
         ...timeoutField,
         durationMs,
-        ...convIdField(convId),
+        ...convIdField(effectiveConvId),
       });
     }
 
-    const envelope = parseAgyJsonOutput(stdoutText);
-    const effectiveConvId = convId || envelope.conversationId;
-    let responseText = envelope.response;
-    await logUsage("ok", envelope.usage);
+    // Cap the extracted response for display (not the raw JSON envelope).
+    let responseText =
+      !envelope.wasJson && out.dropped > 0
+        ? `${truncateForDisplay(envelope.response, MAX_STDOUT_BYTES)}\n... [truncated ${out.dropped} bytes]`
+        : truncateForDisplay(envelope.response, MAX_STDOUT_BYTES);
+
+    const logTokens = usedJsonFormat ? envelope.usage : "?";
+    await logUsage("ok", logTokens);
 
     let patches: string[] | undefined;
     if (workspaceCopy && prepared.mode === "code") {
       const postTurn = phase1Deps.runPostTurn ?? runPostTurn;
-      const patchInfo = await postTurn(workspaceCopy, { spawnFn, mode: prepared.mode });
+      const patchInfo = await postTurn(workspaceCopy, {
+        spawnFn,
+        mode: prepared.mode,
+        signal: opts.signal,
+      });
       patches = patchInfo.patches;
-      responseText = capAnswer(responseText);
+      responseText = capAnswer(responseText, MAX_ANSWER_CHARS, workspaceCopy.taskDir);
     }
 
     const result: AgyResult = {
@@ -1079,6 +1240,9 @@ export async function runAgy(
     };
     if (effectiveConvId) result.conversationId = effectiveConvId;
     return result;
+  } catch (err) {
+    await logUsage("error");
+    throw err;
   } finally {
     if (hostTimer) clearTimeout(hostTimer);
     if (opts.signal && abortHandler) {

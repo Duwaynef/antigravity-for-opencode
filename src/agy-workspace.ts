@@ -1,13 +1,16 @@
 import { spawn } from "bun";
+import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { AgyError, buildChildEnv, type SpawnFn } from "./agy-runner";
+import { AgyError, buildChildEnv, terminateAndWait, type SpawnFn } from "./agy-runner";
 
 export type AgyWorkspace = "copy" | "project";
 
 export const DEFAULT_OPENCODE_AGY_TMP_ROOT = "/tmp/opencode-agy";
 export const WORKSPACE_CMD_TIMEOUT_MS = 60_000;
+const WORKSPACE_COPY_FALLBACK_HINT =
+  'Pass workspace: "project" or set AGY_DEFAULT_WORKSPACE=project to run directly in the project directory.';
 
 /**
  * Resolve the effective workspace mode.
@@ -85,7 +88,7 @@ export function generateTaskId(now: Date = new Date()): string {
 export const BUILD_COPY_PY = [
   "import importlib.machinery, importlib.util, json, sys",
   "from pathlib import Path",
-  "mcp_path, source_repo, tmp_root, mode = sys.argv[1:5]",
+  "mcp_path, source_repo, tmp_root, mode, target = sys.argv[1:6]",
   "loader = importlib.machinery.SourceFileLoader('gemini_task_mcp', mcp_path)",
   "spec = importlib.util.spec_from_loader(loader.name, loader)",
   "mod = importlib.util.module_from_spec(spec)",
@@ -96,7 +99,7 @@ export const BUILD_COPY_PY = [
   "    mod.sweep_old_tasks()",
   "except Exception:",
   "    pass",
-  "res = mod.build_copy(source_repo, '', mode or 'review')",
+  "res = mod.build_copy(source_repo, target, mode or 'review')",
   "if not isinstance(res, dict) or res.get('status') != 'ready':",
   "    status = res.get('status') if isinstance(res, dict) else 'unknown'",
   "    sys.stderr.write('build_copy refused: status=%s\\n' % status)",
@@ -143,11 +146,17 @@ export const POST_TURN_PY = [
   "print(json.dumps({'cumulativePatch': cumulative, 'turnPatch': turn_patch, 'patches': patches}))",
 ].join("\n");
 
+function isStrictlyInside(child: string, parent: string): boolean {
+  const normParent = parent.endsWith(path.sep) ? parent : parent + path.sep;
+  return child !== parent && child.startsWith(normParent);
+}
+
 export function parseCopyBuildOutput(
   stdout: string,
   fallbackTaskDir: string,
   fallbackTaskId: string,
-  sourceRepo: string
+  sourceRepo: string,
+  tmpRoot: string = DEFAULT_OPENCODE_AGY_TMP_ROOT
 ): WorkspaceCopyInfo {
   const trimmed = stdout.trim();
   if (!trimmed) {
@@ -166,14 +175,84 @@ export function parseCopyBuildOutput(
       "WORKSPACE_COPY_FAILED"
     );
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new AgyError(
+      "build_copy returned non-object JSON",
+      "WORKSPACE_COPY_FAILED"
+    );
+  }
+  const taskDir =
+    typeof parsed.taskDir === "string" && parsed.taskDir.length > 0
+      ? parsed.taskDir
+      : fallbackTaskDir;
   const repoDir =
-    typeof parsed?.repoDir === "string" && parsed.repoDir.length > 0
+    typeof parsed.repoDir === "string" && parsed.repoDir.length > 0
       ? parsed.repoDir
-      : path.join(fallbackTaskDir, "repo");
+      : path.join(taskDir, "repo");
+
+  if (!path.isAbsolute(taskDir) || !path.isAbsolute(repoDir) || taskDir.includes("\0") || repoDir.includes("\0")) {
+    throw new AgyError(
+      "build_copy returned invalid non-absolute path",
+      "WORKSPACE_COPY_FAILED",
+      { taskDir, repoDir }
+    );
+  }
+
+  let realTmpRoot: string;
+  let realTaskDir: string;
+  let realRepoDir: string;
+  try {
+    realTmpRoot = realpathSync(path.resolve(tmpRoot));
+    realTaskDir = realpathSync(path.resolve(taskDir));
+    realRepoDir = realpathSync(path.resolve(repoDir));
+  } catch (err) {
+    throw new AgyError(
+      `build_copy returned path that cannot be realpath-verified: ${err instanceof Error ? err.message : String(err)}`,
+      "WORKSPACE_COPY_FAILED",
+      { taskDir, repoDir, tmpRoot }
+    );
+  }
+
+  let realSourceRepo: string;
+  try {
+    realSourceRepo = realpathSync(path.resolve(sourceRepo));
+  } catch {
+    realSourceRepo = path.resolve(sourceRepo);
+  }
+
+  if (!isStrictlyInside(realTaskDir, realTmpRoot)) {
+    throw new AgyError(
+      `build_copy taskDir (${realTaskDir}) is not strictly inside tmp root (${realTmpRoot})`,
+      "WORKSPACE_COPY_FAILED",
+      { taskDir: realTaskDir, tmpRoot: realTmpRoot }
+    );
+  }
+  if (!isStrictlyInside(realRepoDir, realTmpRoot)) {
+    throw new AgyError(
+      `build_copy repoDir (${realRepoDir}) is not strictly inside tmp root (${realTmpRoot})`,
+      "WORKSPACE_COPY_FAILED",
+      { repoDir: realRepoDir, tmpRoot: realTmpRoot }
+    );
+  }
+  if (realTaskDir === realSourceRepo || isStrictlyInside(realTaskDir, realSourceRepo)) {
+    throw new AgyError(
+      `build_copy taskDir (${realTaskDir}) must not be equal to or inside source repo (${realSourceRepo})`,
+      "WORKSPACE_COPY_FAILED",
+      { taskDir: realTaskDir, sourceRepo: realSourceRepo }
+    );
+  }
+  if (realRepoDir === realSourceRepo || isStrictlyInside(realRepoDir, realSourceRepo)) {
+    throw new AgyError(
+      `build_copy repoDir (${realRepoDir}) must not be equal to or inside source repo (${realSourceRepo})`,
+      "WORKSPACE_COPY_FAILED",
+      { repoDir: realRepoDir, sourceRepo: realSourceRepo }
+    );
+  }
+
   return {
-    taskId: typeof parsed?.taskId === "string" ? parsed.taskId : fallbackTaskId,
-    taskDir: typeof parsed?.taskDir === "string" ? parsed.taskDir : fallbackTaskDir,
-    repoDir,
+    taskId: typeof parsed.taskId === "string" && parsed.taskId.length > 0 ? parsed.taskId : fallbackTaskId,
+    taskDir: realTaskDir,
+    repoDir: realRepoDir,
     sourceRepo,
   };
 }
@@ -212,23 +291,61 @@ async function readStreamText(stream: ReadableStream<Uint8Array> | null): Promis
 
 async function runPythonSnippet(
   args: string[],
-  opts: { spawnFn: SpawnFn; env: Record<string, string | undefined>; timeoutMs: number }
+  opts: {
+    spawnFn: SpawnFn;
+    env: Record<string, string | undefined>;
+    timeoutMs: number;
+    signal?: AbortSignal;
+  }
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  const proc = opts.spawnFn(["python3", "-c", ...args], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    env: buildChildEnv(opts.env),
-  });
+  if (opts.signal?.aborted) {
+    throw new AgyError(
+      `aborted before workspace python helper. ${WORKSPACE_COPY_FALLBACK_HINT}`,
+      "WORKSPACE_COPY_FAILED"
+    );
+  }
+
+  let proc: any;
+  try {
+    proc = opts.spawnFn(["python3", "-c", ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: buildChildEnv(opts.env),
+    });
+  } catch (err) {
+    throw new AgyError(
+      `Failed to invoke python3: ${err instanceof Error ? err.message : String(err)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
+      "WORKSPACE_COPY_FAILED"
+    );
+  }
 
   let timedOut = false;
+  let aborted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<"timeout">((resolve) => {
+  let abortHandler: (() => void) | undefined;
+  let terminatePromise: Promise<void> | undefined;
+
+  const stopPromise = new Promise<"timeout" | "abort">((resolve) => {
     timer = setTimeout(() => {
       timedOut = true;
-      try { proc.kill("SIGTERM"); } catch { /* already gone */ }
+      terminatePromise = terminateAndWait(proc);
       resolve("timeout");
     }, opts.timeoutMs);
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        aborted = true;
+        terminatePromise = terminateAndWait(proc);
+        resolve("abort");
+      } else {
+        abortHandler = () => {
+          aborted = true;
+          terminatePromise = terminateAndWait(proc);
+          resolve("abort");
+        };
+        opts.signal.addEventListener("abort", abortHandler, { once: true });
+      }
+    }
   });
 
   try {
@@ -236,15 +353,32 @@ async function runPythonSnippet(
       readStreamText(proc.stdout as ReadableStream<Uint8Array> | null),
       readStreamText(proc.stderr as ReadableStream<Uint8Array> | null),
       proc.exited,
-    ]).then(([stdout, stderr, exitCode]) => ({ kind: "done" as const, stdout, stderr, exitCode }));
+    ]).then(
+      ([stdout, stderr, exitCode]) => ({ kind: "done" as const, stdout, stderr, exitCode }),
+      (err) => ({ kind: "error" as const, err })
+    );
 
-    const outcome = await Promise.race([runPromise, timeoutPromise]);
+    const outcome = await Promise.race([runPromise, stopPromise]);
+    if (outcome === "abort" || aborted) {
+      if (terminatePromise) await terminatePromise;
+      throw new AgyError("workspace python helper aborted", "WORKSPACE_COPY_FAILED");
+    }
     if (outcome === "timeout" || timedOut) {
+      if (terminatePromise) await terminatePromise;
       throw new AgyError("workspace python helper timed out", "WORKSPACE_COPY_FAILED");
+    }
+    if (outcome.kind === "error") {
+      throw new AgyError(
+        `workspace python helper failed: ${outcome.err instanceof Error ? outcome.err.message : String(outcome.err)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
+        "WORKSPACE_COPY_FAILED"
+      );
     }
     return { stdout: outcome.stdout, stderr: outcome.stderr, exitCode: outcome.exitCode };
   } finally {
     if (timer) clearTimeout(timer);
+    if (opts.signal && abortHandler) {
+      opts.signal.removeEventListener("abort", abortHandler);
+    }
   }
 }
 
@@ -259,7 +393,9 @@ export async function buildWorkspaceCopy(
     taskId?: string;
     tmpRoot?: string;
     mode?: string;
+    target?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<WorkspaceCopyInfo> {
   const spawnFn = opts.spawnFn ?? spawn;
@@ -268,6 +404,23 @@ export async function buildWorkspaceCopy(
   const taskId = opts.taskId ?? generateTaskId();
   const taskDir = path.join(tmpRoot, taskId);
   const mcpPath = geminiTaskMcpPath(env);
+  const target = opts.target ?? "";
+
+  if (target && (path.isAbsolute(target) || target === ".." || target.startsWith(".." + path.sep) || target.includes("\0"))) {
+    throw new AgyError(
+      `Invalid copy target (must be a relative path inside repo root): ${target}`,
+      "INVALID_ARGS",
+      { target }
+    );
+  }
+
+  if (opts.spawnFn === undefined && !existsSync(mcpPath)) {
+    throw new AgyError(
+      `gemini-task-mcp not found at ${mcpPath}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
+      "WORKSPACE_COPY_FAILED",
+      { mcpPath }
+    );
+  }
 
   let outcome: { stdout: string; stderr: string; exitCode: number };
   try {
@@ -275,26 +428,26 @@ export async function buildWorkspaceCopy(
     // WORK_ROOT (tmpRoot); the locally computed taskDir/taskId are only
     // fallbacks for parseCopyBuildOutput.
     outcome = await runPythonSnippet(
-      [BUILD_COPY_PY, mcpPath, sourceRepo, tmpRoot, opts.mode ?? "review"],
-      { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS }
+      [BUILD_COPY_PY, mcpPath, sourceRepo, tmpRoot, opts.mode ?? "review", target],
+      { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS, signal: opts.signal }
     );
   } catch (err) {
     if (err instanceof AgyError) throw err;
     throw new AgyError(
-      `Failed to invoke python3 build_copy: ${err instanceof Error ? err.message : String(err)}`,
+      `Failed to invoke python3 build_copy: ${err instanceof Error ? err.message : String(err)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
       "WORKSPACE_COPY_FAILED"
     );
   }
 
   if (outcome.exitCode !== 0) {
     throw new AgyError(
-      `build_copy exited with code ${outcome.exitCode}: ${outcome.stderr.trim().slice(0, 300)}`,
+      `build_copy exited with code ${outcome.exitCode}: ${outcome.stderr.trim().slice(0, 300)}. ${WORKSPACE_COPY_FALLBACK_HINT}`,
       "WORKSPACE_COPY_FAILED",
       { exitCode: outcome.exitCode, taskDir }
     );
   }
 
-  return parseCopyBuildOutput(outcome.stdout, taskDir, taskId, sourceRepo);
+  return parseCopyBuildOutput(outcome.stdout, taskDir, taskId, sourceRepo, tmpRoot);
 }
 
 /**
@@ -307,6 +460,7 @@ export async function runPostTurn(
     env?: Record<string, string | undefined>;
     mode?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
   } = {}
 ): Promise<PatchInfo> {
   const spawnFn = opts.spawnFn ?? spawn;
@@ -319,7 +473,7 @@ export async function runPostTurn(
     // any non-zero exit or error degrades to no patches.
     const outcome = await runPythonSnippet(
       [POST_TURN_PY, mcpPath, copy.repoDir, copy.taskDir, opts.mode ?? "code"],
-      { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS }
+      { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS, signal: opts.signal }
     );
     if (outcome.exitCode !== 0) return { patches: [] };
     return parsePostTurnOutput(outcome.stdout);

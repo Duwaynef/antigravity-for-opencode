@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -67,21 +67,87 @@ describe("F1: workspace resolution & python bridge", () => {
     expect(id).toMatch(/^20261225-094158-[0-9a-f]{8}$/);
   });
 
-  test("parseCopyBuildOutput parses valid JSON and rejects empty/bad output", () => {
-    const info = parseCopyBuildOutput(
-      '{"taskId":"t1","taskDir":"/tmp/t1","repoDir":"/tmp/t1/repo"}\n',
-      "/tmp/t1",
-      "t1",
-      "/real/repo"
-    );
-    expect(info).toEqual({
-      taskId: "t1",
-      taskDir: "/tmp/t1",
-      repoDir: "/tmp/t1/repo",
-      sourceRepo: "/real/repo",
-    });
-    expect(() => parseCopyBuildOutput("", "/tmp/t1", "t1", "/real/repo")).toThrow(AgyError);
-    expect(() => parseCopyBuildOutput("not-json", "/tmp/t1", "t1", "/real/repo")).toThrow(AgyError);
+  test("parseCopyBuildOutput realpath-verifies paths strictly inside tmpRoot and not inside sourceRepo", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "opencode-agy-ws-"));
+    try {
+      const tmpRoot = path.join(base, "tmp");
+      const taskDir = path.join(tmpRoot, "t1");
+      const repoDir = path.join(taskDir, "repo");
+      const sourceRepo = path.join(base, "source");
+      const outside = path.join(base, "outside");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(sourceRepo, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+
+      const info = parseCopyBuildOutput(
+        JSON.stringify({ taskId: "t1", taskDir, repoDir }) + "\n",
+        path.join(tmpRoot, "fallback"),
+        "fallback",
+        sourceRepo,
+        tmpRoot
+      );
+      expect(info).toEqual({
+        taskId: "t1",
+        taskDir: realpathSync(taskDir),
+        repoDir: realpathSync(repoDir),
+        sourceRepo,
+      });
+
+      // Falls back to parsed.taskDir/repo (not fallbackTaskDir/repo).
+      const fallbackInfo = parseCopyBuildOutput(
+        JSON.stringify({ taskId: "t1", taskDir }) + "\n",
+        path.join(tmpRoot, "other"),
+        "other",
+        sourceRepo,
+        tmpRoot
+      );
+      expect(fallbackInfo.repoDir).toBe(realpathSync(repoDir));
+
+      // Empty / invalid JSON rejected.
+      expect(() => parseCopyBuildOutput("", taskDir, "t1", sourceRepo, tmpRoot)).toThrow(AgyError);
+      expect(() => parseCopyBuildOutput("not-json", taskDir, "t1", sourceRepo, tmpRoot)).toThrow(AgyError);
+
+      // Outside tmpRoot rejected.
+      expect(() =>
+        parseCopyBuildOutput(
+          JSON.stringify({ taskId: "t1", taskDir: outside, repoDir: outside }),
+          taskDir,
+          "t1",
+          sourceRepo,
+          tmpRoot
+        )
+      ).toThrow(AgyError);
+
+      // Symlink escaping tmpRoot rejected.
+      const escapeLink = path.join(taskDir, "escape");
+      symlinkSync(outside, escapeLink);
+      expect(() =>
+        parseCopyBuildOutput(
+          JSON.stringify({ taskId: "t1", taskDir, repoDir: escapeLink }),
+          taskDir,
+          "t1",
+          sourceRepo,
+          tmpRoot
+        )
+      ).toThrow(AgyError);
+
+      // Inside or equal to sourceRepo rejected even when tmpRoot is inside sourceRepo.
+      const nestedTmp = path.join(sourceRepo, "nested-tmp");
+      const nestedTask = path.join(nestedTmp, "t2");
+      const nestedRepo = path.join(nestedTask, "repo");
+      mkdirSync(nestedRepo, { recursive: true });
+      expect(() =>
+        parseCopyBuildOutput(
+          JSON.stringify({ taskId: "t2", taskDir: nestedTask, repoDir: nestedRepo }),
+          nestedTask,
+          "t2",
+          sourceRepo,
+          nestedTmp
+        )
+      ).toThrow(AgyError);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   test("parsePostTurnOutput extracts patches and fails safe on bad output", () => {
@@ -97,30 +163,64 @@ describe("F1: workspace resolution & python bridge", () => {
     expect(parsePostTurnOutput("broken")).toEqual({ patches: [] });
   });
 
-  test("buildWorkspaceCopy invokes python3 with argv and returns copy info", async () => {
-    const calls: string[][] = [];
-    const spawnFn = ((cmd: string[]) => {
-      calls.push(cmd);
-      return makeFakeProc(
-        JSON.stringify({
-          taskId: "task-123",
-          taskDir: "/tmp/opencode-agy/task-123",
-          repoDir: "/tmp/opencode-agy/task-123/repo",
-        })
-      );
-    }) as any;
+  test("buildWorkspaceCopy invokes python3 with argv including target and handles abort", async () => {
+    const base = mkdtempSync(path.join(tmpdir(), "opencode-agy-copy-"));
+    try {
+      const tmpRoot = path.join(base, "tmp");
+      const taskDir = path.join(tmpRoot, "task-123");
+      const repoDir = path.join(taskDir, "repo");
+      const sourceRepo = path.join(base, "repo");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(sourceRepo, { recursive: true });
 
-    const info = await buildWorkspaceCopy("/real/repo", {
-      spawnFn,
-      taskId: "task-123",
-      env: { HOME: "/home/u" },
-    });
-    expect(calls.length).toBe(1);
-    expect(calls[0][0]).toBe("python3");
-    expect(calls[0][1]).toBe("-c");
-    expect(calls[0][3]).toBe("/home/u/.local/bin/gemini-task-mcp");
-    expect(calls[0][4]).toBe("/real/repo");
-    expect(info.repoDir).toBe("/tmp/opencode-agy/task-123/repo");
+      const calls: string[][] = [];
+      const spawnFn = ((cmd: string[]) => {
+        calls.push(cmd);
+        return makeFakeProc(
+          JSON.stringify({
+            taskId: "task-123",
+            taskDir,
+            repoDir,
+          })
+        );
+      }) as any;
+
+      const info = await buildWorkspaceCopy(sourceRepo, {
+        spawnFn,
+        taskId: "task-123",
+        tmpRoot,
+        target: "packages/app",
+        env: { HOME: "/home/u" },
+      });
+      expect(calls.length).toBe(1);
+      expect(calls[0][0]).toBe("python3");
+      expect(calls[0][1]).toBe("-c");
+      expect(calls[0][3]).toBe("/home/u/.local/bin/gemini-task-mcp");
+      expect(calls[0][4]).toBe(sourceRepo);
+      expect(calls[0][5]).toBe(tmpRoot);
+      expect(calls[0][7]).toBe("packages/app");
+      expect(info.repoDir).toBe(realpathSync(repoDir));
+
+      const controller = new AbortController();
+      controller.abort();
+      await expect(
+        buildWorkspaceCopy(sourceRepo, {
+          spawnFn: (() => { throw new Error("should not spawn"); }) as any,
+          tmpRoot,
+          signal: controller.signal,
+        })
+      ).rejects.toThrow(AgyError);
+
+      await expect(
+        buildWorkspaceCopy(sourceRepo, {
+          spawnFn,
+          tmpRoot,
+          target: "../escape",
+        })
+      ).rejects.toThrow(AgyError);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   test("runPostTurn is fail-safe when python exits non-zero", async () => {
@@ -143,14 +243,18 @@ describe("F5: mode rules & validation", () => {
     expect(() => resolveMode("invalid", "copy")).toThrow(AgyError);
   });
 
-  test("modeRules includes exploration cap and mode-specific constraints", () => {
+  test("modeRules includes exact gemini-task-mcp wording and mode-specific constraints", () => {
+    const exactShared =
+      "Read only the files and line ranges named in the task, plus at most 3 other directly related files. Do not survey the repo. If you need more, stop and say what you need.";
     const review = modeRules("review");
-    expect(review).toContain("at most 3 directly related files");
+    expect(review).toContain(exactShared);
     expect(review).toContain("Do not modify any files");
     expect(review).toContain("file:line");
+    expect(review).toContain("~40 lines");
 
     const code = modeRules("code");
-    expect(code).toContain("at most 3 directly related files");
+    expect(code).toContain(exactShared);
+    expect(code).toContain("don't touch anything outside this directory");
     expect(code).toContain("Do not run terminal commands");
     expect(code).toContain("~40 lines");
   });
@@ -162,11 +266,26 @@ describe("F5: mode rules & validation", () => {
     expect(wrapped).toContain("fix bug");
   });
 
-  test("capAnswer truncates oversized output with marker", () => {
+  test("capAnswer truncates oversized output, writes <taskDir>/answer-N.txt, and includes path", () => {
     expect(capAnswer("short", 10)).toBe("short");
     const capped = capAnswer("0123456789abcdef", 10);
     expect(capped).toContain("0123456789");
     expect(capped).toContain("truncated 6 chars");
+
+    const taskDir = mkdtempSync(path.join(tmpdir(), "opencode-agy-cap-"));
+    try {
+      const first = capAnswer("0123456789abcdef", 10, taskDir);
+      const firstPath = path.join(taskDir, "answer-1.txt");
+      expect(first).toContain(firstPath);
+      expect(readFileSync(firstPath, "utf8")).toBe("0123456789abcdef");
+
+      const second = capAnswer("ABCDEFGHIJKLMNOP", 10, taskDir);
+      const secondPath = path.join(taskDir, "answer-2.txt");
+      expect(second).toContain(secondPath);
+      expect(readFileSync(secondPath, "utf8")).toBe("ABCDEFGHIJKLMNOP");
+    } finally {
+      rmSync(taskDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -203,11 +322,18 @@ describe("F4: agent resolution & argv building", () => {
     expect(missing.warning).toContain("skipping --agent my-agent");
   });
 
-  test("rejects flag-like agent name", () => {
+  test("rejects flag-like or invalid-character agent names", () => {
     expect(() => resolveAgent("--bad", { workspace: "copy", existsFn: () => true })).toThrow(AgyError);
+    expect(() => resolveAgent("../evil", { workspace: "copy", existsFn: () => true })).toThrow(AgyError);
+    expect(() => resolveAgent("a/b", { workspace: "copy", existsFn: () => true })).toThrow(AgyError);
+    expect(() => resolveAgent("bad agent", { workspace: "copy", existsFn: () => true })).toThrow(AgyError);
+    expect(resolveAgent("valid_agent-1.0", { workspace: "copy", existsFn: () => true })).toEqual({
+      name: "valid_agent-1.0",
+      requested: "valid_agent-1.0",
+    });
   });
 
-  test("buildAgyArgs includes --agent and --mode accept-edits for code mode (including resume)", () => {
+  test("buildAgyArgs includes --agent and --mode accept-edits for code mode (including resume) and drops --project in copy mode", () => {
     const fakeHome = mkdtempSync(path.join(tmpdir(), "opencode-agy-home-"));
     const prevHome = process.env.HOME;
     try {
@@ -220,6 +346,7 @@ describe("F4: agent resolution & argv building", () => {
         prompt: "implement x",
         workspace: "copy",
         mode: "code",
+        project: "real-project",
         conversation: "ses_abc123",
       });
       expect(args).toContain("--agent");
@@ -227,16 +354,19 @@ describe("F4: agent resolution & argv building", () => {
       expect(args).toContain("--mode");
       expect(args[args.indexOf("--mode") + 1]).toBe("accept-edits");
       expect(args).toContain("--conversation");
+      expect(args).not.toContain("--project");
       expect(args[args.length - 2]).toBe("-p");
       expect(args[args.length - 1]).toContain("Rules (mode: code):");
 
       const disabledArgs = buildAgyArgs({
         prompt: "plain",
         workspace: "project",
+        project: "real-project",
         agent: "none",
       });
       expect(disabledArgs).not.toContain("--agent");
       expect(disabledArgs).not.toContain("--mode");
+      expect(disabledArgs).toContain("--project");
       expect(disabledArgs[disabledArgs.length - 1]).toBe("plain");
     } finally {
       if (prevHome === undefined) delete process.env.HOME;

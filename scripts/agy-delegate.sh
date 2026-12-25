@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # agy-delegate.sh — standalone wrapper around the Antigravity CLI (`agy`).
-# Matches the behavior of the opencode-agy plugin, with the same review and safety caveats.
+# Matches the base CLI flags of the opencode-agy plugin (does NOT include the budget gate, copy workspace, or usage logging).
 # Supports 21 versioned tiers: claude-sonnet-5-5-hi, claude-sonnet-5-5-med, claude-sonnet-5-5-lo, claude-opus-5-5-hi, claude-opus-5-5-med, claude-opus-5-5-lo, neon-4-hi, neon-4-med, neon-4-lo, neon-4-xhigh, carbon-4-hi, carbon-4-med, carbon-4-lo, helium-hi, helium-med, helium-lo, helium-xhigh, hydrogen-4-hi, hydrogen-4-med, hydrogen-4-lo, hydrogen-4-xhigh (default: hydrogen-4-med).
 # Tier is validated first, even with --model; an explicit model wins selection.
 # Omit --tier to select an exact model label with --model alone.

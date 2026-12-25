@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { AgyError } from "./agy-runner";
 
 export type AgyMode = "review" | "code";
@@ -35,24 +37,23 @@ export function resolveMode(
  * Static port of gemini-task-mcp's mode_rules exploration-cap instructions.
  */
 export function modeRules(mode: AgyMode): string {
-  const shared = [
-    "- Read only the files and line ranges named in the task, plus at most 3 directly related files.",
-    "- Do not survey the repo. If you need more, stop and say what you need.",
-  ];
+  const shared =
+    "Read only the files and line ranges named in the task, plus at most 3 other directly related files. Do not survey the repo. If you need more, stop and say what you need.";
   if (mode === "code") {
     return [
       "Rules (mode: code):",
-      ...shared,
-      "- Make the requested change by editing files in this directory only.",
+      `- ${shared}`,
+      "- Make the requested change by editing files in this directory only; don't touch anything outside this directory.",
       "- Do not run terminal commands; do not access the network.",
       "- Finish with a short summary: what changed and why, at most ~40 lines.",
     ].join("\n");
   }
   return [
     "Rules (mode: review):",
-    ...shared,
+    `- ${shared}`,
     "- Do not modify any files.",
     "- Cite file:line references for every finding.",
+    "- Keep your response concise: at most ~40 lines.",
   ].join("\n");
 }
 
@@ -68,13 +69,33 @@ export function wrapPromptWithMode(
 }
 
 /**
- * Cap an answer string for code mode, appending an explicit truncation marker
- * when content was trimmed (mirrors gemini-task-mcp cap_answer).
+ * Cap an answer string for code mode, writing the full answer to
+ * `<taskDir>/answer-N.txt` when `taskDir` is provided and appending an explicit
+ * truncation marker (mirrors gemini-task-mcp cap_answer).
  */
 export function capAnswer(
   text: string,
-  maxChars: number = MAX_ANSWER_CHARS
+  maxChars: number = MAX_ANSWER_CHARS,
+  taskDir?: string
 ): string {
   if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}\n... [answer truncated ${text.length - maxChars} chars]`;
+  let savedPath: string | undefined;
+  if (taskDir) {
+    try {
+      mkdirSync(taskDir, { recursive: true });
+      let n = 1;
+      while (existsSync(path.join(taskDir, `answer-${n}.txt`))) {
+        n += 1;
+      }
+      const target = path.join(taskDir, `answer-${n}.txt`);
+      writeFileSync(target, text, "utf8");
+      savedPath = target;
+    } catch {
+      // Best-effort: still return the truncated text with marker.
+    }
+  }
+  const suffix = savedPath
+    ? `\n... [answer truncated ${text.length - maxChars} chars; full answer saved to ${savedPath}]`
+    : `\n... [answer truncated ${text.length - maxChars} chars]`;
+  return `${text.slice(0, maxChars)}${suffix}`;
 }

@@ -1,7 +1,7 @@
 import { spawn } from "bun";
-import { buildChildEnv, type SpawnFn, type Tier } from "./agy-runner";
+import { buildChildEnv, terminateAndWait, type SpawnFn, type Tier } from "./agy-runner";
 
-export const GATE_TIMEOUT_MS = 90_000;
+export const GATE_TIMEOUT_MS = 180_000;
 
 export type GateTarget =
   | {
@@ -37,7 +37,7 @@ export function mapTierToGateTarget(
   tier: Tier | undefined,
   modelOverride?: string
 ): GateTarget {
-  if (modelOverride !== undefined && tier === undefined) {
+  if (modelOverride !== undefined) {
     return { kind: "unknown", slug: modelOverride };
   }
   const effectiveTier: Tier = tier ?? "hydrogen-4-med";
@@ -70,30 +70,45 @@ export function buildGateArgs(target: GateTarget): string[] {
   return ["--status"];
 }
 
+export function extractRefusalCategory(reason: string): string {
+  const lower = (reason || "").toLowerCase();
+  if (lower.includes("floor")) return "floor";
+  if (lower.includes("estimate")) return "estimate";
+  if (lower.includes("spare")) return "spare";
+  if (lower.includes("burn")) return "burn";
+  return "usage-check";
+}
+
 /**
- * Parse `gemini-task --status` output. Fail-closed: anything other than a
- * clean exit 0 with a `GO` line is rejected.
+ * Parse `gemini-task --status` output. Fail-closed: scans all non-empty lines
+ * for a GO / NO-GO status line; anything other than a clean exit 0 with a `GO`
+ * line (and no `NO-GO` line) is rejected.
  */
 export function parseGateStatusOutput(
   stdout: string,
   exitCode: number
-): { allow: boolean; reason: string } {
-  const firstLine = (stdout || "")
+): { allow: boolean; reason: string; refusalCode?: string } {
+  const lines = (stdout || "")
     .split("\n")
     .map((l) => l.trim())
-    .find((l) => l.length > 0);
+    .filter((l) => l.length > 0);
 
-  if (exitCode === 0 && firstLine && (firstLine === "GO" || firstLine.startsWith("GO "))) {
-    return { allow: true, reason: firstLine };
+  const noGoLine = lines.find((l) => l === "NO-GO" || l.startsWith("NO-GO "));
+  const goLine = lines.find((l) => l === "GO" || l.startsWith("GO "));
+
+  if (exitCode === 0 && goLine && !noGoLine) {
+    return { allow: true, reason: goLine };
   }
-  if (firstLine && firstLine.startsWith("NO-GO")) {
-    const reason = firstLine.slice("NO-GO".length).trim() || "budget gate refused";
-    return { allow: false, reason };
+  if (noGoLine) {
+    const reason = noGoLine.slice("NO-GO".length).trim() || "budget gate refused";
+    return { allow: false, reason, refusalCode: extractRefusalCategory(reason) };
   }
+  const firstLine = lines[0];
   if (exitCode !== 0) {
     return {
       allow: false,
       reason: firstLine || `gemini-task --status exited with code ${exitCode}`,
+      refusalCode: "usage-check",
     };
   }
   return {
@@ -101,6 +116,7 @@ export function parseGateStatusOutput(
     reason: firstLine
       ? `unparseable gemini-task --status output: ${firstLine.slice(0, 160)}`
       : "empty gemini-task --status output",
+    refusalCode: "usage-check",
   };
 }
 
@@ -109,6 +125,7 @@ export interface GateDecision {
   reason: string;
   slug: string;
   unknownAllowed?: boolean;
+  refusalCode?: string;
 }
 
 async function readStreamText(stream: ReadableStream<Uint8Array> | null): Promise<string> {
@@ -134,9 +151,19 @@ export async function checkBudgetGate(opts: {
   env?: Record<string, string | undefined>;
   cwd?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<GateDecision> {
   const env = opts.env ?? process.env;
   const target = mapTierToGateTarget(opts.tier, opts.model);
+
+  if (opts.signal?.aborted) {
+    return {
+      allow: false,
+      reason: "aborted before gemini-task --status",
+      slug: target.slug,
+      refusalCode: "usage-check",
+    };
+  }
 
   if (target.kind === "unknown") {
     const allowSet = parseUnknownAllowList(env);
@@ -152,12 +179,17 @@ export async function checkBudgetGate(opts: {
       allow: false,
       reason: `tier '${target.slug}' cannot be priced by gemini-task; blocked (add to AGY_GATE_UNKNOWN_ALLOW to permit)`,
       slug: target.slug,
+      refusalCode: "usage-check",
     };
   }
 
   const spawnFn = opts.spawnFn ?? spawn;
   const timeoutMs = opts.timeoutMs ?? GATE_TIMEOUT_MS;
   const args = buildGateArgs(target);
+  const childEnv = buildChildEnv(env);
+  if (typeof env.GEMINI_TASK_STATE_DIR === "string" && env.GEMINI_TASK_STATE_DIR.length > 0) {
+    childEnv.GEMINI_TASK_STATE_DIR = env.GEMINI_TASK_STATE_DIR;
+  }
 
   let proc: any;
   try {
@@ -165,7 +197,7 @@ export async function checkBudgetGate(opts: {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: buildChildEnv(env),
+      env: childEnv,
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
     });
   } catch (err) {
@@ -173,17 +205,36 @@ export async function checkBudgetGate(opts: {
       allow: false,
       reason: `failed to run gemini-task --status: ${err instanceof Error ? err.message : String(err)}`,
       slug: target.slug,
+      refusalCode: "usage-check",
     };
   }
 
   let timedOut = false;
+  let aborted = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<"timeout">((resolve) => {
+  let abortHandler: (() => void) | undefined;
+  let terminatePromise: Promise<void> | undefined;
+
+  const stopPromise = new Promise<"timeout" | "abort">((resolve) => {
     timer = setTimeout(() => {
       timedOut = true;
-      try { proc.kill("SIGTERM"); } catch { /* already gone */ }
+      terminatePromise = terminateAndWait(proc);
       resolve("timeout");
     }, timeoutMs);
+    if (opts.signal) {
+      if (opts.signal.aborted) {
+        aborted = true;
+        terminatePromise = terminateAndWait(proc);
+        resolve("abort");
+      } else {
+        abortHandler = () => {
+          aborted = true;
+          terminatePromise = terminateAndWait(proc);
+          resolve("abort");
+        };
+        opts.signal.addEventListener("abort", abortHandler, { once: true });
+      }
+    }
   });
 
   try {
@@ -196,12 +247,23 @@ export async function checkBudgetGate(opts: {
       () => ({ kind: "error" as const })
     );
 
-    const outcome = await Promise.race([completion, timeoutPromise]);
+    const outcome = await Promise.race([completion, stopPromise]);
+    if (outcome === "abort" || aborted) {
+      if (terminatePromise) await terminatePromise;
+      return {
+        allow: false,
+        reason: "gemini-task --status aborted (fail-closed)",
+        slug: target.slug,
+        refusalCode: "usage-check",
+      };
+    }
     if (outcome === "timeout" || timedOut) {
+      if (terminatePromise) await terminatePromise;
       return {
         allow: false,
         reason: "gemini-task --status timed out (fail-closed)",
         slug: target.slug,
+        refusalCode: "usage-check",
       };
     }
     if (outcome.kind === "error") {
@@ -209,6 +271,7 @@ export async function checkBudgetGate(opts: {
         allow: false,
         reason: "gemini-task --status failed (fail-closed)",
         slug: target.slug,
+        refusalCode: "usage-check",
       };
     }
     const parsed = parseGateStatusOutput(outcome.stdout, outcome.exitCode);
@@ -216,8 +279,12 @@ export async function checkBudgetGate(opts: {
       allow: parsed.allow,
       reason: parsed.reason,
       slug: target.slug,
+      ...(parsed.refusalCode ? { refusalCode: parsed.refusalCode } : {}),
     };
   } finally {
     if (timer) clearTimeout(timer);
+    if (opts.signal && abortHandler) {
+      opts.signal.removeEventListener("abort", abortHandler);
+    }
   }
 }
