@@ -124,7 +124,7 @@ These environment variables bound what the tool may do. All are read by the plug
 | `AGY_WORKSPACE_ROOT` | current working directory | The only directory tree `dir` may point into. |
 | `AGY_ALLOW_YOLO` | unset (`false`) | Set to `1` to permit `yolo: true` (still requires `sandbox: true`). |
 | `AGY_DEFAULT_WORKSPACE` | `copy` | Default `workspace` when omitted (`copy` or `project`). |
-| `AGY_GATE_UNKNOWN_ALLOW` | unset (block all unknown tiers) | Comma-separated tiers that `gemini-task` cannot price (`claude-*`, `carbon-*`, `hydrogen-*`, custom `model`) to permit past the fail-closed budget gate. |
+| `AGY_GATE_UNKNOWN_ALLOW` | unset (block all unknown tiers) | Comma-separated tier slugs that `gemini-task` cannot price to permit past the fail-closed budget gate: every family except Neon and Helium (see [Model tiers](#model-tiers)), plus custom `model` overrides. |
 | `GEMINI_TASK_STATE_DIR` | `~/.local/state/gemini-task` | Directory where `usage.log` rows are appended. |
 | `GEMINI_TASK_MCP_PATH` | `~/.local/bin/gemini-task-mcp` | Override path to the `gemini-task-mcp` Python script used for `copy` mode. |
 

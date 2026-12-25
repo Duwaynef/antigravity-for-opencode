@@ -160,7 +160,7 @@ describe("F3: usage.log formatting & JSON envelope parsing", () => {
       agent: "gemini-task-worker",
     });
     expect(line).toBe(
-      '2026-12-25T09:41:58Z model=gemini-helium-medium result=ok tokens={"input":100,"output":50} weekly_before=12% weekly_after=12.5% 5h_before=? 5h_after=4% agent=gemini-task-worker'
+      '2026-12-25T09:41:58+00:00 model=gemini-helium-medium result=ok tokens={"input":100,"output":50} weekly_before=12% weekly_after=12.5% 5h_before=? 5h_after=4% agent=gemini-task-worker'
     );
 
     const refused = formatUsageLogLine({
@@ -169,7 +169,7 @@ describe("F3: usage.log formatting & JSON envelope parsing", () => {
       result: "refused:usage-check",
     });
     expect(refused).toBe(
-      "2026-12-25T09:41:58Z model=hydrogen-4-med result=refused:usage-check tokens=none weekly_before=? weekly_after=? 5h_before=? 5h_after=? agent=none"
+      "2026-12-25T09:41:58+00:00 model=hydrogen-4-med result=refused:usage-check tokens=none weekly_before=? weekly_after=? 5h_before=? 5h_after=? agent=none"
     );
   });
 

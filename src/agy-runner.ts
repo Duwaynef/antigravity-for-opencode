@@ -800,6 +800,29 @@ function slashFlagUnsupported(probe: AgyVersionProbe): AgyError {
   );
 }
 
+/**
+ * Phase-1 side-effect functions, injectable for tests. The defaults are the
+ * real implementations. Tests that mock `spawn` argv-blind (they predate
+ * phase 1) install permissive stubs via `setPhase1DepsForTests` so the budget
+ * gate, usage log and workspace copy never reach a real subprocess or the
+ * real state directory. This seam is module-level only: `AgyOptions` and the
+ * tool schemas do not expose it, so no tool parameter can reach it.
+ */
+export interface Phase1Deps {
+  checkBudgetGate?: typeof checkBudgetGate;
+  appendUsageLog?: typeof appendUsageLog;
+  readUsagePct?: typeof readUsagePct;
+  buildWorkspaceCopy?: typeof buildWorkspaceCopy;
+  runPostTurn?: typeof runPostTurn;
+}
+
+let phase1Deps: Phase1Deps = {};
+
+/** @internal Test-only. Pass `null` to restore the real implementations. */
+export function setPhase1DepsForTests(deps: Phase1Deps | null): void {
+  phase1Deps = deps ?? {};
+}
+
 export async function runAgy(
   opts: AgyOptions,
   spawnFn: SpawnFn = spawn
@@ -809,15 +832,19 @@ export async function runAgy(
   const start = Date.now();
   const requestedConvId = opts.conversation;
 
+  const gateFn = phase1Deps.checkBudgetGate ?? checkBudgetGate;
+  const logUsageLine = phase1Deps.appendUsageLog ?? appendUsageLog;
+  const readUsage = phase1Deps.readUsagePct ?? readUsagePct;
+
   // F2: fail-closed budget gate before every run (covers both v1 and v2).
-  const gate = await checkBudgetGate({
+  const gate = await gateFn({
     tier: opts.tier,
     model: opts.model,
     spawnFn,
     cwd: prepared.cwd,
   });
   if (!gate.allow) {
-    await appendUsageLog({
+    await logUsageLine({
       model: gate.slug,
       result: "refused:usage-check",
       tokens: null,
@@ -846,13 +873,14 @@ export async function runAgy(
   }
 
   // F3: capture before-run quota percentages (best-effort, fails closed to "?").
-  const usageBefore: UsagePct = await readUsagePct(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+  const usageBefore: UsagePct = await readUsage(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
 
   // F1: when workspace === "copy", build an isolated copy via gemini-task-mcp.
   let workspaceCopy: WorkspaceCopyInfo | undefined;
   let effectiveCwd = prepared.cwd;
   if (prepared.workspace === "copy") {
-    workspaceCopy = await buildWorkspaceCopy(prepared.cwd, { spawnFn });
+    const buildCopy = phase1Deps.buildWorkspaceCopy ?? buildWorkspaceCopy;
+    workspaceCopy = await buildCopy(prepared.cwd, { spawnFn, mode: prepared.mode });
     effectiveCwd = workspaceCopy.repoDir;
     const addDirIdx = args.indexOf("--add-dir");
     if (addDirIdx !== -1 && addDirIdx + 1 < args.length) {
@@ -875,8 +903,8 @@ export async function runAgy(
   const logUsage = async (resultLabel: string, tokens: Record<string, unknown> | null = null) => {
     if (usageLogged) return;
     usageLogged = true;
-    const usageAfter: UsagePct = await readUsagePct(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
-    await appendUsageLog({
+    const usageAfter: UsagePct = await readUsage(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+    await logUsageLine({
       model: gate.slug,
       result: resultLabel,
       tokens,
@@ -1031,7 +1059,8 @@ export async function runAgy(
 
     let patches: string[] | undefined;
     if (workspaceCopy && prepared.mode === "code") {
-      const patchInfo = await runPostTurn(workspaceCopy, { spawnFn });
+      const postTurn = phase1Deps.runPostTurn ?? runPostTurn;
+      const patchInfo = await postTurn(workspaceCopy, { spawnFn, mode: prepared.mode });
       patches = patchInfo.patches;
       responseText = capAnswer(responseText);
     }

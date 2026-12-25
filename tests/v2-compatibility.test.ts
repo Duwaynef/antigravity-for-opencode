@@ -1,8 +1,15 @@
-import { describe, test, expect, mock } from "bun:test";
+import { describe, test, expect, mock, beforeAll, afterAll } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { $ } from "bun";
 import { createOpencodeClient } from "@opencode-ai/sdk";
+import { installPhase1Stubs, restorePhase1Real } from "./phase1-stubs";
+
+// Predates the phase-1 budget gate / usage log / workspace copy and mocks
+// spawn argv-blind: stub those side effects (real impls are covered by
+// tests/phase1-*.test.ts).
+beforeAll(installPhase1Stubs);
+afterAll(restorePhase1Real);
 
 describe("Task 1: package.json contracts & dependencies", () => {
   const pkgPath = path.join(__dirname, "../package.json");

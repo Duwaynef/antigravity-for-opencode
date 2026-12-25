@@ -71,54 +71,76 @@ export function generateTaskId(now: Date = new Date()): string {
 
 /**
  * Python snippet that loads gemini-task-mcp (no .py suffix) via
- * importlib.machinery.SourceFileLoader, sweeps old tasks, and calls build_copy.
- * All paths arrive via sys.argv — zero interpolation/escaping risk.
+ * importlib.machinery.SourceFileLoader, redirects its task root to this
+ * plugin's own tmp root, sweeps old tasks, and calls build_copy. All paths
+ * and the mode arrive via sys.argv — zero interpolation/escaping risk.
+ *
+ * gemini-task-mcp's real signature is build_copy(repo_arg, target, mode):
+ * it generates its own task_id/task_dir under (the redirected) WORK_ROOT and
+ * returns {"status": "ready"|"refused", "task_dir", "copy", "repo", ...},
+ * where "copy" is the isolated working tree (agy's cwd) and "repo" is the
+ * SOURCE repo. A non-"ready" status (e.g. sensitive-content refusal) exits
+ * non-zero so the caller fails closed.
  */
 export const BUILD_COPY_PY = [
   "import importlib.machinery, importlib.util, json, sys",
-  "mcp_path, source_repo, task_dir, task_id, tmp_root = sys.argv[1:6]",
+  "from pathlib import Path",
+  "mcp_path, source_repo, tmp_root, mode = sys.argv[1:5]",
   "loader = importlib.machinery.SourceFileLoader('gemini_task_mcp', mcp_path)",
   "spec = importlib.util.spec_from_loader(loader.name, loader)",
   "mod = importlib.util.module_from_spec(spec)",
   "loader.exec_module(mod)",
-  "if hasattr(mod, 'sweep_old_tasks'):",
-  "    try: mod.sweep_old_tasks(tmp_root)",
-  "    except TypeError:",
-  "        try: mod.sweep_old_tasks()",
-  "        except Exception: pass",
-  "    except Exception: pass",
-  "res = mod.build_copy(source_repo, task_dir, task_id)",
-  "out = {'taskId': task_id, 'taskDir': task_dir, 'repoDir': (res if isinstance(res, str) else (res.get('repo') or res.get('repo_dir') or (task_dir + '/repo')) if isinstance(res, dict) else (task_dir + '/repo'))}",
-  "print(json.dumps(out))",
+  "mod.WORK_ROOT = Path(tmp_root)",
+  "mod.WORK_ROOT.mkdir(parents=True, exist_ok=True)",
+  "try:",
+  "    mod.sweep_old_tasks()",
+  "except Exception:",
+  "    pass",
+  "res = mod.build_copy(source_repo, '', mode or 'review')",
+  "if not isinstance(res, dict) or res.get('status') != 'ready':",
+  "    status = res.get('status') if isinstance(res, dict) else 'unknown'",
+  "    sys.stderr.write('build_copy refused: status=%s\\n' % status)",
+  "    sys.exit(1)",
+  "task_dir = res.get('task_dir') or ''",
+  "repo_dir = res.get('copy') or ''",
+  "task_id = Path(task_dir).name if task_dir else ''",
+  "print(json.dumps({'taskId': task_id, 'taskDir': task_dir, 'repoDir': repo_dir}))",
 ].join("\n");
 
 /**
  * Python snippet that invokes gemini-task-mcp's post_turn helper and emits
  * JSON with any produced patch paths.
+ *
+ * gemini-task-mcp's real signature is post_turn(copy_dir, task_dir, mode) and
+ * it returns a list of human-readable lines, e.g.
+ *   "patch: /path/changes.patch (N file(s) changed)"
+ *   "patch: /path/turn-1.patch (M file(s) changed this turn)"
+ * or a single "error: ..." line when a git step fails (no patch written). We
+ * parse the "patch:" lines back into the cumulative/turn patch paths.
  */
 export const POST_TURN_PY = [
-  "import importlib.machinery, importlib.util, json, os, sys",
-  "mcp_path, task_dir, turn_str = sys.argv[1:4]",
-  "turn = int(turn_str)",
+  "import importlib.machinery, importlib.util, json, sys",
+  "from pathlib import Path",
+  "mcp_path, copy_dir, task_dir, mode = sys.argv[1:5]",
   "loader = importlib.machinery.SourceFileLoader('gemini_task_mcp', mcp_path)",
   "spec = importlib.util.spec_from_loader(loader.name, loader)",
   "mod = importlib.util.module_from_spec(spec)",
   "loader.exec_module(mod)",
-  "res = mod.post_turn(task_dir, turn)",
+  "lines = mod.post_turn(Path(copy_dir), Path(task_dir), mode or 'code')",
+  "cumulative = None",
+  "turn_patch = None",
   "patches = []",
-  "cum = None",
-  "inc = None",
-  "if isinstance(res, dict):",
-  "    cum = res.get('changes_patch') or res.get('cumulative_patch')",
-  "    inc = res.get('turn_patch') or res.get('incremental_patch')",
-  "    for p in (res.get('patches') or []):",
-  "        if isinstance(p, str) and p not in patches: patches.append(p)",
-  "for candidate in (cum, inc):",
-  "    if isinstance(candidate, str) and candidate and candidate not in patches: patches.append(candidate)",
-  "for name in ('changes.patch', f'turn-{turn}.patch'):",
-  "    p = os.path.join(task_dir, name)",
-  "    if os.path.exists(p) and p not in patches: patches.append(p)",
-  "print(json.dumps({'cumulativePatch': cum, 'turnPatch': inc, 'patches': patches}))",
+  "for ln in (lines or []):",
+  "    if isinstance(ln, str) and ln.startswith('patch: '):",
+  "        p = ln[len('patch: '):].split(' ', 1)[0].strip()",
+  "        if p and p not in patches:",
+  "            patches.append(p)",
+  "        name = Path(p).name",
+  "        if name == 'changes.patch':",
+  "            cumulative = p",
+  "        elif name.startswith('turn-') and name.endswith('.patch'):",
+  "            turn_patch = p",
+  "print(json.dumps({'cumulativePatch': cumulative, 'turnPatch': turn_patch, 'patches': patches}))",
 ].join("\n");
 
 export function parseCopyBuildOutput(
@@ -236,6 +258,7 @@ export async function buildWorkspaceCopy(
     env?: Record<string, string | undefined>;
     taskId?: string;
     tmpRoot?: string;
+    mode?: string;
     timeoutMs?: number;
   } = {}
 ): Promise<WorkspaceCopyInfo> {
@@ -248,8 +271,11 @@ export async function buildWorkspaceCopy(
 
   let outcome: { stdout: string; stderr: string; exitCode: number };
   try {
+    // gemini-task-mcp generates its own task_id/task_dir under the redirected
+    // WORK_ROOT (tmpRoot); the locally computed taskDir/taskId are only
+    // fallbacks for parseCopyBuildOutput.
     outcome = await runPythonSnippet(
-      [BUILD_COPY_PY, mcpPath, sourceRepo, taskDir, taskId, tmpRoot],
+      [BUILD_COPY_PY, mcpPath, sourceRepo, tmpRoot, opts.mode ?? "review"],
       { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS }
     );
   } catch (err) {
@@ -279,18 +305,20 @@ export async function runPostTurn(
   opts: {
     spawnFn?: SpawnFn;
     env?: Record<string, string | undefined>;
-    turn?: number;
+    mode?: string;
     timeoutMs?: number;
   } = {}
 ): Promise<PatchInfo> {
   const spawnFn = opts.spawnFn ?? spawn;
   const env = opts.env ?? process.env;
-  const turn = opts.turn ?? 1;
   const mcpPath = geminiTaskMcpPath(env);
 
   try {
+    // post_turn(copy_dir, task_dir, mode): copy_dir is the isolated working
+    // tree (repoDir), task_dir holds meta.json + the patch files. Fail-safe:
+    // any non-zero exit or error degrades to no patches.
     const outcome = await runPythonSnippet(
-      [POST_TURN_PY, mcpPath, copy.taskDir, String(turn)],
+      [POST_TURN_PY, mcpPath, copy.repoDir, copy.taskDir, opts.mode ?? "code"],
       { spawnFn, env, timeoutMs: opts.timeoutMs ?? WORKSPACE_CMD_TIMEOUT_MS }
     );
     if (outcome.exitCode !== 0) return { patches: [] };

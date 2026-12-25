@@ -53,16 +53,19 @@ describe("AGY_V2_TOOL_SCHEMA descriptions mirror the v1 policy", () => {
     expect(AGY_V2_TOOL_SCHEMA.required).toEqual(["prompt"]);
     expect((AGY_V2_TOOL_SCHEMA as any).additionalProperties).toBe(false);
     expect(Object.keys(AGY_V2_TOOL_SCHEMA.properties).sort()).toEqual([
+      "agent",
       "continue",
       "conversation",
       "dir",
       "disableSlashCommands",
+      "mode",
       "model",
       "project",
       "prompt",
       "sandbox",
       "tier",
       "timeout",
+      "workspace",
       "yolo",
     ]);
     expect((AGY_V2_TOOL_SCHEMA.properties as any).yolo.type).toBe("boolean");

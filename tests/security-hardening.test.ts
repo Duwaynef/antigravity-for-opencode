@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll } from "bun:test";
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdtempSync, realpathSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +18,13 @@ import {
 } from "../src/agy-runner";
 import { isCommandDef } from "../src/agy-command";
 import { AGY_V2_TOOL_SCHEMA, setupV2Plugin } from "../src/agy-v2";
+import { installPhase1Stubs, restorePhase1Real } from "./phase1-stubs";
+
+// Predates the phase-1 budget gate / usage log / workspace copy and mocks
+// spawn argv-blind: stub those side effects (real impls are covered by
+// tests/phase1-*.test.ts).
+beforeAll(installPhase1Stubs);
+afterAll(restorePhase1Real);
 
 function policyFor(root: string, allowYolo = false): AgyPolicy {
   return { workspaceRoot: realpathSync(root), allowYolo };

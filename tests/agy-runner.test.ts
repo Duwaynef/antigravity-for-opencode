@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, beforeAll, afterAll } from "bun:test";
 import {
   buildAgyArgs,
   parseAgyVersion,
@@ -10,6 +10,14 @@ import {
   type SpawnFn,
 } from "../src/agy-runner";
 import AgyPlugin from "../src/index";
+import { installPhase1Stubs, restorePhase1Real } from "./phase1-stubs";
+
+// These tests mock spawn argv-blind and predate the phase-1 budget gate /
+// usage log / workspace copy: stub those side effects so they never reach a
+// real subprocess or state dir. The real implementations are covered by
+// tests/phase1-*.test.ts.
+beforeAll(installPhase1Stubs);
+afterAll(restorePhase1Real);
 import { AGY_V2_TOOL_SCHEMA, setupV2Plugin } from "../src/agy-v2";
 import path from "node:path";
 import { statSync, existsSync, realpathSync } from "node:fs";

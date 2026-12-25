@@ -118,9 +118,14 @@ function formatPctField(value: string | undefined): string {
 /**
  * Format a single usage.log line matching gemini-task's exact format:
  * `<iso-seconds> model=<slug> result=<ok|error|refused:*> tokens=<json|none> weekly_before=..% weekly_after=..% 5h_before=..% 5h_after=..% agent=<name|none>`
+ *
+ * The timestamp is rendered the way gemini-task's writer renders it
+ * (`datetime.now(timezone.utc).isoformat(timespec="seconds")` →
+ * `YYYY-MM-DDTHH:MM:SS+00:00`), so lines are byte-compatible with the rows
+ * in ~/.local/state/gemini-task/usage.log.
  */
 export function formatUsageLogLine(entry: UsageLogEntry): string {
-  const iso = (entry.timestamp ?? new Date()).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const iso = (entry.timestamp ?? new Date()).toISOString().replace(/\.\d{3}Z$/, "+00:00");
   const model = entry.model || "unknown";
   const result = entry.result || "error";
   const tokens =

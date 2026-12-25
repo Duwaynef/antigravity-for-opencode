@@ -1,11 +1,18 @@
 import { $ } from "bun";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test, beforeAll, afterAll } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createOpencodeClient } from "@opencode-ai/sdk";
 import type { PluginInput } from "@opencode-ai/plugin";
 import { z } from "zod";
 import { AgyError, buildAgyArgs, runAgy, type SpawnFn, type Tier } from "../src/agy-runner";
 import { AGY_V2_TOOL_SCHEMA } from "../src/agy-v2";
+import { installPhase1Stubs, restorePhase1Real } from "./phase1-stubs";
+
+// Predates the phase-1 budget gate / usage log / workspace copy and mocks
+// spawn argv-blind: stub those side effects (real impls are covered by
+// tests/phase1-*.test.ts).
+beforeAll(installPhase1Stubs);
+afterAll(restorePhase1Real);
 
 // Label expectations follow the plan's RED contract; mappings finalized against agy 1.6.1 catalog (Dec 21, 2026).
 const NEW_TIERS = [
