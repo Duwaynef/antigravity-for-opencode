@@ -1,8 +1,12 @@
 import { spawn } from "bun";
 import { mkdtemp, chmod, rm } from "node:fs/promises";
-import { realpathSync } from "node:fs";
-import { tmpdir } from "os";
+import { existsSync, realpathSync } from "node:fs";
+import { homedir, tmpdir } from "os";
 import path from "node:path";
+import { resolveWorkspace, buildWorkspaceCopy, runPostTurn, type AgyWorkspace, type WorkspaceCopyInfo } from "./agy-workspace";
+import { resolveMode, wrapPromptWithMode, capAnswer, type AgyMode } from "./agy-mode";
+import { checkBudgetGate } from "./agy-gate";
+import { appendUsageLog, parseAgyJsonOutput, readUsagePct, UNKNOWN_USAGE_PCT, type UsagePct } from "./agy-usage";
 
 export function parseAgyVersion(raw: string): {
   major: number; minor: number; patch: number; prerelease?: string;
@@ -76,6 +80,12 @@ export interface AgyOptions {
   disableSlashCommands?: boolean;
   conversation?: string;
   model?: string; // exact model name override (future-proof)
+  /** Workspace isolation mode: "copy" (default) or "project" (legacy direct cwd). */
+  workspace?: AgyWorkspace;
+  /** Task mode: "review" or "code" (requires workspace: "copy"). */
+  mode?: AgyMode;
+  /** Slim agent name (`--agent`). Defaults to `gemini-task-worker` for copy/review/code; "none" disables. */
+  agent?: string;
   signal?: AbortSignal;
   /** Overrides for the host policy; omitted fields fall back to env/cwd. */
   policy?: Partial<AgyPolicy>;
@@ -95,6 +105,12 @@ export interface AgyResult {
    * TIMEOUT / EMPTY / AGY_FAILED.
    */
   conversationId?: string;
+  workspace?: AgyWorkspace;
+  mode?: AgyMode;
+  agent?: string;
+  taskDir?: string;
+  patches?: string[];
+  usage?: Record<string, unknown>;
 }
 
 export class AgyError extends Error {
@@ -449,12 +465,68 @@ function modelUsed(opts: AgyOptions): string {
   return opts.model ?? TIER_MODEL[opts.tier ?? "hydrogen-4-med"];
 }
 
+export const DEFAULT_AGENT_NAME = "gemini-task-worker";
+
+export interface AgentResolution {
+  /** Agent name to pass to `--agent`, omitted when disabled or file missing. */
+  name?: string;
+  /** Requested or defaulted agent name (or "none") for usage.log reporting. */
+  requested: string;
+  /** Warning when the requested agent markdown file was missing. */
+  warning?: string;
+}
+
+/**
+ * Resolve the `--agent` flag for a run.
+ *
+ * Defaults to `gemini-task-worker` when `workspace === "copy"` or `mode` is
+ * `"review"`/`"code"`. `"none"` or `""` disables it. Missing
+ * `~/.gemini/config/agents/<name>.md` logs a warning and skips the flag
+ * (mirrors gemini-task resolve_agent).
+ */
+export function resolveAgent(
+  explicit: string | undefined,
+  opts: {
+    workspace: AgyWorkspace;
+    mode?: AgyMode;
+    home?: string;
+    existsFn?: (p: string) => boolean;
+  }
+): AgentResolution {
+  if (explicit === "none" || explicit === "") {
+    return { requested: "none" };
+  }
+  let requested: string;
+  if (explicit !== undefined) {
+    assertNotFlagLike("agent", explicit);
+    requested = explicit;
+  } else if (opts.workspace === "copy" || opts.mode === "review" || opts.mode === "code") {
+    requested = DEFAULT_AGENT_NAME;
+  } else {
+    return { requested: "none" };
+  }
+
+  const home = opts.home ?? process.env.HOME ?? homedir();
+  const agentFile = path.join(home, ".gemini", "config", "agents", `${requested}.md`);
+  const exists = opts.existsFn ?? existsSync;
+  if (!exists(agentFile)) {
+    return {
+      requested,
+      warning: `agent file not found (${agentFile}); skipping --agent ${requested}`,
+    };
+  }
+  return { name: requested, requested };
+}
+
 interface PreparedAgy {
   args: string[];
   policy: AgyPolicy;
   /** Directory the child runs in: the granted dir, else the workspace root. */
   cwd: string;
   timeout: string;
+  workspace: AgyWorkspace;
+  mode?: AgyMode;
+  agent: AgentResolution;
 }
 
 /**
@@ -496,6 +568,13 @@ function prepareAgy(opts: AgyOptions): PreparedAgy {
     }
   }
 
+  const workspace = resolveWorkspace(opts.workspace);
+  const mode = resolveMode(opts.mode, workspace);
+  const agent = resolveAgent(opts.agent, { workspace, mode });
+  if (agent.warning) {
+    console.warn(`[opencode-agy] ${agent.warning}`);
+  }
+
   const policy = resolvePolicy(opts.policy);
   const dir = opts.dir !== undefined ? confinedDir(opts.dir, policy) : undefined;
 
@@ -518,9 +597,11 @@ function prepareAgy(opts: AgyOptions): PreparedAgy {
   if (opts.sandbox === true) args.push("--sandbox");
   if (opts.continue === true) args.push("--continue");
   if (opts.conversation) args.push("--conversation", opts.conversation);
+  if (agent.name) args.push("--agent", agent.name);
+  if (mode === "code") args.push("--mode", "accept-edits");
 
-  args.push("-p", opts.prompt);
-  return { args, policy, cwd: dir ?? policy.workspaceRoot, timeout };
+  args.push("-p", wrapPromptWithMode(opts.prompt, mode));
+  return { args, policy, cwd: dir ?? policy.workspaceRoot, timeout, workspace, mode, agent };
 }
 
 export function buildAgyArgs(opts: AgyOptions): string[] {
@@ -728,6 +809,30 @@ export async function runAgy(
   const start = Date.now();
   const requestedConvId = opts.conversation;
 
+  // F2: fail-closed budget gate before every run (covers both v1 and v2).
+  const gate = await checkBudgetGate({
+    tier: opts.tier,
+    model: opts.model,
+    spawnFn,
+    cwd: prepared.cwd,
+  });
+  if (!gate.allow) {
+    await appendUsageLog({
+      model: gate.slug,
+      result: "refused:usage-check",
+      tokens: null,
+      weeklyBefore: "?",
+      weeklyAfter: "?",
+      fiveHourBefore: "?",
+      fiveHourAfter: "?",
+      agent: prepared.agent.requested,
+    });
+    throw new AgyError(gate.reason, "BUDGET_GATE_REFUSED", {
+      model: gate.slug,
+      reason: gate.reason,
+    });
+  }
+
   // Opt-in slash-command disabling is version-gated BEFORE the per-run 0700
   // temp directory exists, so a gate failure can never leak it. The probe
   // ignores the caller's abort signal and is bounded by its own 5s timer.
@@ -740,6 +845,24 @@ export async function runAgy(
     args.splice(args.indexOf("-p"), 0, "--disable-slash-commands");
   }
 
+  // F3: capture before-run quota percentages (best-effort, fails closed to "?").
+  const usageBefore: UsagePct = await readUsagePct(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+
+  // F1: when workspace === "copy", build an isolated copy via gemini-task-mcp.
+  let workspaceCopy: WorkspaceCopyInfo | undefined;
+  let effectiveCwd = prepared.cwd;
+  if (prepared.workspace === "copy") {
+    workspaceCopy = await buildWorkspaceCopy(prepared.cwd, { spawnFn });
+    effectiveCwd = workspaceCopy.repoDir;
+    const addDirIdx = args.indexOf("--add-dir");
+    if (addDirIdx !== -1 && addDirIdx + 1 < args.length) {
+      args[addDirIdx + 1] = effectiveCwd;
+    }
+  }
+
+  // F3: request JSON envelope for token usage extraction (with non-JSON fallback).
+  args.splice(args.indexOf("-p"), 0, "--output-format", "json");
+
   // Always tee agy's log to a unique temp file inside a fresh per-run 0700
   // directory under the OS temp dir. mkdtemp atomically creates a unique
   // directory; chmod ensures owner-only access even if the platform default
@@ -748,6 +871,22 @@ export async function runAgy(
   let abortHandler: (() => void) | undefined;
   let hostTimer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  let usageLogged = false;
+  const logUsage = async (resultLabel: string, tokens: Record<string, unknown> | null = null) => {
+    if (usageLogged) return;
+    usageLogged = true;
+    const usageAfter: UsagePct = await readUsagePct(spawnFn, prepared.cwd).catch(() => UNKNOWN_USAGE_PCT);
+    await appendUsageLog({
+      model: gate.slug,
+      result: resultLabel,
+      tokens,
+      weeklyBefore: usageBefore.weekly,
+      weeklyAfter: usageAfter.weekly,
+      fiveHourBefore: usageBefore.fiveHour,
+      fiveHourAfter: usageAfter.fiveHour,
+      agent: prepared.agent.requested,
+    });
+  };
   try {
     await chmod(logDir, 0o700);
     const logFile = path.join(logDir, "agy.log");
@@ -759,9 +898,10 @@ export async function runAgy(
         stdout: "pipe",
         stderr: "pipe",
         env: buildChildEnv(),
-        cwd: prepared.cwd,
+        cwd: effectiveCwd,
       });
     } catch (err: any) {
+      await logUsage("error");
       if (err?.code === "ENOENT" || String(err).toLowerCase().includes("not found")) {
         throw new AgyError(
           "agy CLI not found on PATH",
@@ -822,6 +962,7 @@ export async function runAgy(
     const timeoutField: Record<string, unknown> = { timeout: used };
 
     if (timedOut) {
+      await logUsage("error");
       throw new AgyError("agy exceeded its timeout (host timer)", "TIMEOUT", {
         ...timeoutField,
         durationMs,
@@ -831,6 +972,7 @@ export async function runAgy(
     }
 
     if (exit !== 0) {
+      await logUsage("error");
       const classified = classifyError(stderrRaw, exit);
       if (classified) {
         if (classified.code === "TIMEOUT") {
@@ -873,6 +1015,7 @@ export async function runAgy(
     }
 
     if (!stdoutText.trim()) {
+      await logUsage("error");
       throw new AgyError("agy returned empty output", "EMPTY_OUTPUT", {
         model: modelUsed(opts),
         ...timeoutField,
@@ -881,13 +1024,31 @@ export async function runAgy(
       });
     }
 
+    const envelope = parseAgyJsonOutput(stdoutText);
+    const effectiveConvId = convId || envelope.conversationId;
+    let responseText = envelope.response;
+    await logUsage("ok", envelope.usage);
+
+    let patches: string[] | undefined;
+    if (workspaceCopy && prepared.mode === "code") {
+      const patchInfo = await runPostTurn(workspaceCopy, { spawnFn });
+      patches = patchInfo.patches;
+      responseText = capAnswer(responseText);
+    }
+
     const result: AgyResult = {
-      stdout: scrubSecrets(stdoutText),
+      stdout: scrubSecrets(responseText),
       stderr: scrubSecrets(stderrText),
       exitCode: exit,
       durationMs,
+      workspace: prepared.workspace,
+      ...(prepared.mode ? { mode: prepared.mode } : {}),
+      agent: prepared.agent.requested,
+      ...(workspaceCopy ? { taskDir: workspaceCopy.taskDir } : {}),
+      ...(patches ? { patches } : {}),
+      ...(envelope.usage ? { usage: envelope.usage } : {}),
     };
-    if (convId) result.conversationId = convId;
+    if (effectiveConvId) result.conversationId = effectiveConvId;
     return result;
   } finally {
     if (hostTimer) clearTimeout(hostTimer);

@@ -243,6 +243,9 @@ export interface AgyToolArgs {
   continue?: boolean;
   conversation?: string;
   model?: string;
+  workspace?: "copy" | "project";
+  mode?: "review" | "code";
+  agent?: string;
 }
 
 /**
@@ -270,6 +273,11 @@ export function buildAgyToolResult(args: AgyToolArgs, result: AgyResult | undefi
     `tier: ${args.tier ?? "hydrogen-4-med"}`,
     `duration: ${result.durationMs}ms`,
     `exit: ${result.exitCode}`,
+    result.workspace ? `workspace: ${result.workspace}` : "",
+    result.mode ? `mode: ${result.mode}` : "",
+    result.agent ? `agent: ${result.agent}` : "",
+    result.taskDir ? `taskDir: ${result.taskDir}` : "",
+    result.patches && result.patches.length > 0 ? `patches: ${result.patches.join(", ")}` : "",
     args.sandbox ? `sandbox: true` : "",
     (args.continue || args.conversation) ? `resumed: true` : "",
     (args.yolo && args.sandbox)
@@ -289,6 +297,12 @@ export function buildAgyToolResult(args: AgyToolArgs, result: AgyResult | undefi
       sandbox: !!args.sandbox,
       yolo: !!args.yolo,
       resumed: !!(args.continue || args.conversation),
+      ...(result.workspace ? { workspace: result.workspace } : {}),
+      ...(result.mode ? { mode: result.mode } : {}),
+      ...(result.agent ? { agent: result.agent } : {}),
+      ...(result.taskDir ? { taskDir: result.taskDir } : {}),
+      ...(result.patches ? { patches: result.patches } : {}),
+      ...(result.usage ? { usage: result.usage } : {}),
       ...(result.conversationId ? { conversationId: result.conversationId } : {}),
     },
   };

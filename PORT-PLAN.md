@@ -106,7 +106,7 @@ budget gate, which by spec guards every run (intended deviation).
 
 ## Phases
 - P0 (blocker): approve + install bun (~/.bun official installer) -> `bun install --frozen-lockfile && bun test`; record baseline counts. (node_modules already present via `deno install`, 91 MB on disk; tsc --noEmit passes.)
-- P1: F1-F5 + tests; keep every pre-existing test green unmodified.
+- P1: **IMPLEMENTED** (F1-F5 + unit tests + v1/v2 sync + README updated; pending `bun test` / `tsc --noEmit` / `bun run build` verification in an environment with terminal access). User overrides applied: `workspace` default is `copy` (`AGY_DEFAULT_WORKSPACE=project` flips back); unknown tiers blocked unless listed in `AGY_GATE_UNKNOWN_ALLOW`.
 - P2: F6, F7, then F8/F9 spikes.
 
 ## Acceptance checklist

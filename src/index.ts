@@ -100,6 +100,21 @@ const v1Server: Plugin = async (ctx) => {
             .string()
             .optional()
             .describe("Exact model name override (advanced / future-proof). Example: 'Claude Sonnet 5.5 (High)'."),
+
+          workspace: tool.schema
+            .enum(["copy", "project"])
+            .optional()
+            .describe("Workspace isolation mode. Default: 'copy' (overridable via AGY_DEFAULT_WORKSPACE=project). 'copy' runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; 'project' runs directly in the project directory."),
+
+          mode: tool.schema
+            .enum(["review", "code"])
+            .optional()
+            .describe("Task mode with exploration-cap rules. Requires workspace='copy'. 'review' forbids edits and cites file:line; 'code' adds --mode accept-edits and returns patch paths."),
+
+          agent: tool.schema
+            .string()
+            .optional()
+            .describe("Slim agent name (--agent <name>). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing."),
         },
 
         async execute(args, context) {
@@ -116,6 +131,9 @@ const v1Server: Plugin = async (ctx) => {
               disableSlashCommands: args.disableSlashCommands,
               conversation: args.conversation,
               model: args.model,
+              workspace: args.workspace,
+              mode: args.mode,
+              agent: args.agent,
               signal: (context as any)?.signal,
             });
 

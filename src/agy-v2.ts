@@ -90,6 +90,23 @@ export const AGY_V2_TOOL_SCHEMA = {
       description:
         "Exact model name override (advanced / future-proof). Example: 'Claude Sonnet 5.5 (High)'.",
     },
+    workspace: {
+      type: "string",
+      enum: ["copy", "project"],
+      description:
+        "Workspace isolation mode. Default: 'copy' (overridable via AGY_DEFAULT_WORKSPACE=project). 'copy' runs agy in an isolated working-tree copy via gemini-task-mcp and returns patch paths in code mode; 'project' runs directly in the project directory.",
+    },
+    mode: {
+      type: "string",
+      enum: ["review", "code"],
+      description:
+        "Task mode with exploration-cap rules. Requires workspace='copy'. 'review' forbids edits and cites file:line; 'code' adds --mode accept-edits and returns patch paths.",
+    },
+    agent: {
+      type: "string",
+      description:
+        "Slim agent name (--agent <name>). Defaults to 'gemini-task-worker' when workspace='copy' or mode is review/code; pass 'none' or '' to disable. Skipped with warning if ~/.gemini/config/agents/<name>.md is missing.",
+    },
   },
   required: ["prompt"],
   additionalProperties: false,
@@ -120,6 +137,11 @@ export function buildAgyV2ToolResult(
     `tier: ${args.tier ?? "hydrogen-4-med"}`,
     `duration: ${result.durationMs}ms`,
     `exit: ${result.exitCode}`,
+    result.workspace ? `workspace: ${result.workspace}` : "",
+    result.mode ? `mode: ${result.mode}` : "",
+    result.agent ? `agent: ${result.agent}` : "",
+    result.taskDir ? `taskDir: ${result.taskDir}` : "",
+    result.patches && result.patches.length > 0 ? `patches: ${result.patches.join(", ")}` : "",
     args.sandbox ? `sandbox: true` : "",
     (args.continue || args.conversation) ? `resumed: true` : "",
     (args.yolo && args.sandbox)
@@ -140,6 +162,12 @@ export function buildAgyV2ToolResult(
       sandbox: !!args.sandbox,
       yolo: !!args.yolo,
       resumed: !!(args.continue || args.conversation),
+      ...(result.workspace ? { workspace: result.workspace } : {}),
+      ...(result.mode ? { mode: result.mode } : {}),
+      ...(result.agent ? { agent: result.agent } : {}),
+      ...(result.taskDir ? { taskDir: result.taskDir } : {}),
+      ...(result.patches ? { patches: result.patches } : {}),
+      ...(result.usage ? { usage: result.usage } : {}),
       ...(result.conversationId ? { conversationId: result.conversationId } : {}),
     },
   };
@@ -288,6 +316,9 @@ export async function setupV2Plugin(ctx: any): Promise<void> {
               disableSlashCommands: args.disableSlashCommands,
               conversation: args.conversation,
               model: args.model,
+              workspace: args.workspace,
+              mode: args.mode,
+              agent: args.agent,
               signal: context?.signal,
             });
             return buildAgyV2ToolResult(result, args);

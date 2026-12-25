@@ -111,15 +111,22 @@ The main agent calls the `agy` tool to delegate scoped work:
 | `conversation` | `string` | Resume a specific agy conversation by ID. Mutually exclusive with `continue`. IDs must be `ses_…`, a UUID, or a 6-64 character slug; anything else is rejected with `INVALID_CONVERSATION_ID`. |
 | `model` | `string` | Exact model name override, including non-Gemini backends when the CLI supports them. Values starting with `-` are rejected (`INVALID_ARGUMENT`). |
 | `disableSlashCommands` | `boolean` | Optional, default off. Forwards `--disable-slash-commands` so agy does not expand slash/skill syntax in the prompt. Requires agy >= 1.5.21; older or unverifiable versions return `SLASH_FLAG_UNSUPPORTED`. |
+| `workspace` | `"copy" \| "project"` | Workspace isolation mode. Default: `"copy"` (overridable via `AGY_DEFAULT_WORKSPACE=project`). `"copy"` runs agy inside an isolated working-tree copy via `gemini-task-mcp` and returns patch paths in `code` mode; `"project"` runs directly in the project directory (legacy behaviour). |
+| `mode` | `"review" \| "code"` | Task mode with exploration-cap rules (requires `workspace: "copy"`). `"review"` forbids edits and cites `file:line`; `"code"` adds `--mode accept-edits`, caps the answer, and returns patch paths (`changes.patch` / `turn-N.patch`). |
+| `agent` | `string` | Slim agent name (`--agent <name>`). Defaults to `gemini-task-worker` when `workspace: "copy"` or `mode` is `review`/`code`; pass `"none"` or `""` to disable. Skipped with a warning if `~/.gemini/config/agents/<name>.md` is missing. |
 
 #### Host policy
 
-Two environment variables bound what the tool may do. Both are read by the plugin process, never by the model:
+These environment variables bound what the tool may do. All are read by the plugin process, never by the model:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `AGY_WORKSPACE_ROOT` | current working directory | The only directory tree `dir` may point into. |
 | `AGY_ALLOW_YOLO` | unset (`false`) | Set to `1` to permit `yolo: true` (still requires `sandbox: true`). |
+| `AGY_DEFAULT_WORKSPACE` | `copy` | Default `workspace` when omitted (`copy` or `project`). |
+| `AGY_GATE_UNKNOWN_ALLOW` | unset (block all unknown tiers) | Comma-separated tiers that `gemini-task` cannot price (`claude-*`, `carbon-*`, `hydrogen-*`, custom `model`) to permit past the fail-closed budget gate. |
+| `GEMINI_TASK_STATE_DIR` | `~/.local/state/gemini-task` | Directory where `usage.log` rows are appended. |
+| `GEMINI_TASK_MCP_PATH` | `~/.local/bin/gemini-task-mcp` | Override path to the `gemini-task-mcp` Python script used for `copy` mode. |
 
 #### Long-running work
 
