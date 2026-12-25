@@ -1,6 +1,6 @@
 ---
 name: opencode-agy
-description: Use the `agy` tool (headless Antigravity sub-agent): load when delegating scoped or bulk work, picking a tier, resuming an AGY_ERROR [TIMEOUT] run, or agy PDF/image analysis. Triggers: "delegate to agy", "/agy", "use gemini/antigravity".
+description: Use the `agy` tool (headless Antigravity sub-agent) when delegating scoped or bulk work, picking a tier, resuming an AGY_ERROR [TIMEOUT] run, or analyzing a PDF/image with agy. Triggers - "delegate to agy", "/agy", "use gemini/antigravity".
 ---
 
 # opencode-agy

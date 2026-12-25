@@ -14,7 +14,7 @@ const expected = [
 const read = (file: string) => readFileSync(join(import.meta.dir, "..", file), "utf8");
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+(?=[A-Z`])/);
 const inventory = "Twenty-one tiers across six families: Claude Sonnet 5.5, Claude Opus 5.5, Gemini Neon, Gemini Carbon, Gemini Helium, and Gemini Hydrogen.";
-const familyLine = 'description: Use the `agy` tool (headless Antigravity sub-agent): load when delegating scoped or bulk work, picking a tier, resuming an AGY_ERROR [TIMEOUT] run, or agy PDF/image analysis. Triggers: "delegate to agy", "/agy", "use gemini/antigravity".';
+const familyLine = 'description: Use the `agy` tool (headless Antigravity sub-agent) when delegating scoped or bulk work, picking a tier, resuming an AGY_ERROR [TIMEOUT] run, or analyzing a PDF/image with agy. Triggers - "delegate to agy", "/agy", "use gemini/antigravity".';
 const feature = "- 🧠 **Twenty-one tiers** across six families, with low / medium / high effort and selected xhigh variants";
 const invalidTier = "| `INVALID_TIER` | Unknown tier, a CLI slug, or a dropped name. Pick a supported tier from the table above. |";
 
